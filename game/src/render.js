@@ -1,0 +1,366 @@
+// render.js — draws the SLIPSTREAM SURGE world: themed ground and scenery,
+// the road with kerbs and braking boards, the start gantry with its
+// checkered line, skid marks, cars, smoke/sparks/confetti, and a camera
+// that follows the player with lookahead and a touch of speed zoom-out.
+import { FIELD_W, FIELD_H, CAM_LOOKAHEAD, CAM_ZOOM_FAST } from './config.js';
+import { clamp } from './random.js';
+import { pointAtS } from './tracks.js';
+import { drawCarShape } from './cars.js';
+import { ghostAt } from './race.js';
+
+export function computeCamera(race, focus) {
+  const car = focus || race.player;
+  const speedFrac = clamp(car.speed / car.def.topSpeed, 0, 1);
+  const zoom = 1 - (1 - CAM_ZOOM_FAST) * speedFrac * speedFrac;
+  let x = car.x + car.vx * CAM_LOOKAHEAD;
+  let y = car.y + car.vy * CAM_LOOKAHEAD;
+  if (race.shake > 0) {
+    const amp = race.shake * 26;
+    x += Math.sin(race.time * 91) * amp;
+    y += Math.cos(race.time * 113) * amp;
+  }
+  return { x, y, zoom };
+}
+
+function viewRect(cam) {
+  const w = FIELD_W / cam.zoom, h = FIELD_H / cam.zoom;
+  return { x0: cam.x - w / 2 - 90, y0: cam.y - h / 2 - 90, x1: cam.x + w / 2 + 90, y1: cam.y + h / 2 + 90 };
+}
+
+export function drawWorld(ctx, race, cam) {
+  const track = race.track;
+  const view = viewRect(cam);
+  ctx.save();
+  ctx.translate(FIELD_W / 2, FIELD_H / 2);
+  ctx.scale(cam.zoom, cam.zoom);
+  ctx.translate(-cam.x, -cam.y);
+  drawGround(ctx, track, view);
+  drawScenery(ctx, track, view, false);
+  drawTrackSurface(ctx, track);
+  drawSkidMarks(ctx, race, view);
+  drawBrakingBoards(ctx, track, view);
+  drawStartGantry(ctx, race);
+  drawScenery(ctx, track, view, true);
+  drawParticles(ctx, race, view, 'under');
+  drawCars(ctx, race);
+  drawParticles(ctx, race, view, 'over');
+  ctx.restore();
+  drawSpeedLines(ctx, race);
+}
+
+function drawGround(ctx, track, view) {
+  ctx.fillStyle = track.theme.ground;
+  ctx.fillRect(view.x0, view.y0, view.x1 - view.x0, view.y1 - view.y0);
+  if (!track._dots) {
+    track._dots = [];
+    let a = 1234567;
+    const rnd = () => { a = (a * 1103515245 + 12345) & 0x7fffffff; return a / 0x7fffffff; };
+    for (let i = 0; i < 900; i++) {
+      track._dots.push({
+        x: track.bounds.minX - 500 + rnd() * (track.bounds.maxX - track.bounds.minX + 1000),
+        y: track.bounds.minY - 500 + rnd() * (track.bounds.maxY - track.bounds.minY + 1000),
+        r: 3 + rnd() * 9,
+      });
+    }
+  }
+  ctx.fillStyle = track.theme.ground2;
+  ctx.globalAlpha = 0.5;
+  for (const d of track._dots) {
+    if (d.x < view.x0 || d.x > view.x1 || d.y < view.y0 || d.y > view.y1) continue;
+    ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function offsetPath(ctx, track, offset) {
+  const sm = track.samples;
+  ctx.beginPath();
+  for (let i = 0; i <= sm.length; i++) {
+    const p = sm[i % sm.length];
+    const x = p.x + p.nx * offset, y = p.y + p.ny * offset;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+function drawTrackSurface(ctx, track) {
+  const w = track.width;
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  // Shoulder, then asphalt.
+  ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.lineWidth = w + 16;
+  offsetPath(ctx, track, 0); ctx.stroke();
+  ctx.strokeStyle = track.theme.road; ctx.lineWidth = w;
+  offsetPath(ctx, track, 0); ctx.stroke();
+  // Kerbs on the bends, alternating colors along each run.
+  const sm = track.samples;
+  ctx.lineWidth = 9;
+  for (const run of track.kerbRuns) {
+    for (const side of [-1, 1]) {
+      let flip = false;
+      for (let i = 0; i < sm.length; i++) {
+        const p = sm[i];
+        if (p.s < run.from || p.s > run.to) continue;
+        const q = sm[(i + 1) % sm.length];
+        ctx.strokeStyle = flip ? track.theme.kerbB : track.theme.kerbA;
+        ctx.beginPath();
+        ctx.moveTo(p.x + p.nx * side * (w / 2 + 3), p.y + p.ny * side * (w / 2 + 3));
+        ctx.lineTo(q.x + q.nx * side * (w / 2 + 3), q.y + q.ny * side * (w / 2 + 3));
+        ctx.stroke();
+        if (i % 2 === 0) flip = !flip;
+      }
+    }
+  }
+  // Edge lines + center dashes.
+  ctx.strokeStyle = track.theme.edge; ctx.lineWidth = 3.5;
+  offsetPath(ctx, track, -w / 2 + 3); ctx.stroke();
+  offsetPath(ctx, track, w / 2 - 3); ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 3;
+  ctx.setLineDash([24, 30]);
+  offsetPath(ctx, track, 0); ctx.stroke();
+  ctx.setLineDash([]);
+  drawCheckeredLine(ctx, track);
+}
+
+export function drawCheckeredLine(ctx, track) {
+  // Sit just past the gantry banner (which is 22 units deep at s=0) so the
+  // checkered strip stays readable instead of hiding underneath it.
+  const p = pointAtS(track, 32);
+  const w = track.width;
+  const cols = 8, rows = 3, cell = w / cols, depth = 18;
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(Math.atan2(p.ty, p.tx));
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      ctx.fillStyle = (r + c) % 2 === 0 ? '#f8f8f8' : '#15161a';
+      ctx.fillRect(-depth / 2 + r * (depth / rows), -w / 2 + c * cell, depth / rows, cell);
+    }
+  }
+  ctx.restore();
+}
+
+export function drawStartGantry(ctx, race) {
+  const track = race.track;
+  const p = pointAtS(track, 0);
+  const w = track.width;
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(Math.atan2(p.ty, p.tx));
+  // Posts + banner across the road.
+  ctx.fillStyle = '#23262e';
+  ctx.fillRect(-7, -w / 2 - 20, 14, 16);
+  ctx.fillRect(-7, w / 2 + 4, 14, 16);
+  ctx.fillStyle = '#2c3038';
+  ctx.fillRect(-11, -w / 2 - 16, 22, w + 32);
+  ctx.fillStyle = track.theme.accent;
+  ctx.fillRect(-11, -w / 2 - 16, 22, 5);
+  ctx.fillRect(-11, w / 2 + 11, 22, 5);
+  ctx.save();
+  ctx.translate(0, 0);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 17px system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(track.name.toUpperCase(), 0, 1);
+  ctx.restore();
+  // Start lights on their own panel, on the approach side of the banner,
+  // so they never overdraw the track name.
+  const racing = race.phase !== 'lights';
+  ctx.fillStyle = '#1b1e26';
+  ctx.fillRect(-27, -56, 13, 112);
+  for (let i = 0; i < 5; i++) {
+    const y = -44 + i * 22;
+    ctx.beginPath(); ctx.arc(-20.5, y, 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = racing ? '#2fe07a' : (i < race.lightsLit ? '#ff3b30' : '#3a3f47');
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = 1.2; ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawBrakingBoards(ctx, track, view) {
+  for (const b of track.brakingBoards) {
+    if (b.x < view.x0 || b.x > view.x1 || b.y < view.y0 || b.y > view.y1) continue;
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.rotate(b.angle + Math.PI / 2);
+    ctx.fillStyle = '#2c3038'; ctx.fillRect(-2, 0, 4, 14);
+    ctx.fillStyle = '#f7f3ea'; ctx.strokeStyle = '#15161a'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.rect(-17, -16, 34, 19); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#d93b3b';
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(b.label, 0, -6);
+    ctx.restore();
+  }
+}
+
+function drawScenery(ctx, track, view, tallOnly) {
+  for (const s of track.scenery) {
+    if (s.x < view.x0 - 60 || s.x > view.x1 + 60 || s.y < view.y0 - 60 || s.y > view.y1 + 60) continue;
+    const tall = s.kind === 'tree' || s.kind === 'pine' || s.kind === 'blossom' || s.kind === 'building' || s.kind === 'lamp' || s.kind === 'sign';
+    if (tall !== tallOnly) continue;
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.rot);
+    const z = s.size;
+    if (s.kind === 'tree' || s.kind === 'pine' || s.kind === 'blossom') {
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.beginPath(); ctx.ellipse(3, 4, z * 0.62, z * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = s.kind === 'blossom' ? (s.shade > 0.5 ? '#f2a7c3' : '#e98bb0') : (s.shade > 0.5 ? '#2e7d46' : '#276b3b');
+      ctx.beginPath(); ctx.arc(0, 0, z * 0.58, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.14)';
+      ctx.beginPath(); ctx.arc(-z * 0.16, -z * 0.16, z * 0.3, 0, Math.PI * 2); ctx.fill();
+      if (s.kind === 'pine') {
+        ctx.fillStyle = 'rgba(0,0,0,0.18)';
+        ctx.beginPath(); ctx.arc(0, 0, z * 0.3, 0, Math.PI * 2); ctx.fill();
+      }
+    } else if (s.kind === 'rock' || s.kind === 'mesa') {
+      ctx.fillStyle = track.theme.scenery === 'canyon' ? '#7d3f1d' : '#8a8f96';
+      ctx.beginPath();
+      ctx.moveTo(-z * 0.6, z * 0.3); ctx.lineTo(-z * 0.2, -z * 0.45); ctx.lineTo(z * 0.45, -z * 0.3);
+      ctx.lineTo(z * 0.62, z * 0.32); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.13)';
+      ctx.beginPath(); ctx.moveTo(-z * 0.2, -z * 0.45); ctx.lineTo(z * 0.45, -z * 0.3); ctx.lineTo(z * 0.1, z * 0.05); ctx.closePath(); ctx.fill();
+    } else if (s.kind === 'cactus') {
+      ctx.strokeStyle = '#2e7d46'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(0, z * 0.4); ctx.lineTo(0, -z * 0.4); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, -z * 0.1); ctx.lineTo(-z * 0.3, -z * 0.1); ctx.lineTo(-z * 0.3, -z * 0.32); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, z * 0.05); ctx.lineTo(z * 0.3, z * 0.05); ctx.lineTo(z * 0.3, -z * 0.2); ctx.stroke();
+    } else if (s.kind === 'water') {
+      ctx.fillStyle = '#2b6cb0';
+      ctx.beginPath(); ctx.ellipse(0, 0, z * 1.25, z * 0.8, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(0, 0, z * 0.8, z * 0.45, 0, 0, Math.PI * 2); ctx.stroke();
+    } else if (s.kind === 'dune' || s.kind === 'snow') {
+      ctx.fillStyle = s.kind === 'snow' ? 'rgba(255,255,255,0.75)' : 'rgba(255,240,200,0.5)';
+      ctx.beginPath(); ctx.ellipse(0, 0, z * 1.3, z * 0.55, 0, 0, Math.PI * 2); ctx.fill();
+    } else if (s.kind === 'building') {
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(-z * 0.6 + 4, -z * 0.5 + 5, z * 1.2, z);
+      ctx.fillStyle = track.theme.scenery === 'neon' ? '#232839' : '#c8b8a2';
+      ctx.fillRect(-z * 0.6, -z * 0.5, z * 1.2, z);
+      ctx.fillStyle = track.theme.scenery === 'neon' ? '#ffd76a' : 'rgba(70,90,110,0.8)';
+      for (let i = 0; i < 4; i++) ctx.fillRect(-z * 0.42 + (i % 2) * z * 0.45, -z * 0.32 + Math.floor(i / 2) * z * 0.4, z * 0.24, z * 0.2);
+    } else if (s.kind === 'sign') {
+      ctx.fillStyle = '#232839'; ctx.fillRect(-2, -4, 4, 16);
+      ctx.fillStyle = s.shade > 0.5 ? '#ff2e88' : '#22d3ee';
+      ctx.fillRect(-z * 0.55, -z * 0.42, z * 1.1, z * 0.42);
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillRect(-z * 0.42, -z * 0.28, z * 0.84, 3);
+    } else if (s.kind === 'lamp') {
+      ctx.fillStyle = '#2c3038'; ctx.fillRect(-2, -6, 4, 14);
+      ctx.fillStyle = '#ffe9a3';
+      ctx.beginPath(); ctx.arc(0, -8, 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(255,233,163,0.18)';
+      ctx.beginPath(); ctx.arc(0, -8, 16, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function drawSkidMarks(ctx, race, view) {
+  ctx.strokeStyle = 'rgba(18,18,22,0.55)';
+  ctx.lineWidth = 4.5; ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (const s of race.skids) {
+    if (s.x1 < view.x0 || s.x1 > view.x1 || s.y1 < view.y0 || s.y1 > view.y1) continue;
+    ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2);
+  }
+  ctx.stroke();
+}
+
+function drawCars(ctx, race) {
+  if (race.mode.id === 'timetrial') {
+    const g = ghostAt(race, race.ghost.lapT);
+    if (g) {
+      ctx.save();
+      ctx.globalAlpha = 0.4;
+      ctx.translate(g.x, g.y); ctx.rotate(g.angle);
+      drawCarShape(ctx, race.player.def, 0, false);
+      ctx.restore();
+    }
+  }
+  const sorted = race.cars.slice().sort((a, b) => a.y - b.y);
+  for (const car of sorted) {
+    // Draft streaks: wind lines from the rival ahead into the drafting car.
+    if (car.drafting && car.draftTarget) {
+      ctx.strokeStyle = 'rgba(160,230,255,0.75)';
+      ctx.lineWidth = 2.4;
+      const t = car.draftTarget;
+      for (const off of [-9, 0, 9]) {
+        const nx = -Math.sin(car.angle), ny = Math.cos(car.angle);
+        ctx.beginPath();
+        ctx.moveTo(t.x - Math.cos(t.angle) * 20 + nx * off, t.y - Math.sin(t.angle) * 20 + ny * off);
+        ctx.lineTo(car.x + Math.cos(car.angle) * 22 + nx * off * 0.6, car.y + Math.sin(car.angle) * 22 + ny * off * 0.6);
+        ctx.stroke();
+      }
+    }
+    ctx.save();
+    ctx.translate(car.x, car.y);
+    ctx.rotate(car.angle);
+    drawCarShape(ctx, car.def, car.steerVis, car.braking);
+    ctx.restore();
+    // Name label + player marker, kept readable at screenshot size.
+    ctx.font = 'bold 11px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    const label = car.driverName + ' P' + car.position;
+    const wpx = ctx.measureText(label).width + 10;
+    ctx.fillRect(car.x - wpx / 2, car.y - 34, wpx, 15);
+    ctx.fillStyle = car.isPlayer ? '#ffd23f' : '#ffffff';
+    ctx.fillText(label, car.x, car.y - 22);
+    if (car.isPlayer) {
+      ctx.fillStyle = '#ffd23f';
+      ctx.beginPath();
+      ctx.moveTo(car.x, car.y - 40); ctx.lineTo(car.x - 6, car.y - 48); ctx.lineTo(car.x + 6, car.y - 48);
+      ctx.closePath(); ctx.fill();
+    }
+  }
+}
+
+function drawParticles(ctx, race, view, layer) {
+  for (const p of race.particles) {
+    if (p.x < view.x0 || p.x > view.x1 || p.y < view.y0 || p.y > view.y1) continue;
+    const t = p.life / p.maxLife;
+    if (p.kind === 'smoke' && layer === 'under') {
+      ctx.fillStyle = 'rgba(225,225,230,' + (0.5 * (1 - t)).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+    } else if (p.kind === 'spark' && layer === 'over') {
+      ctx.strokeStyle = 'rgba(255,190,60,' + (1 - t).toFixed(3) + ')';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.03, p.y - p.vy * 0.03); ctx.stroke();
+    } else if (p.kind === 'streak' && layer === 'over') {
+      ctx.strokeStyle = 'rgba(190,240,255,' + (0.85 * (1 - t)).toFixed(3) + ')';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x - Math.cos(p.angle) * p.size, p.y - Math.sin(p.angle) * p.size); ctx.stroke();
+    } else if (p.kind === 'confetti' && layer === 'over') {
+      ctx.save();
+      ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+      ctx.globalAlpha = 1 - t * 0.6;
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
+      ctx.restore();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+// Screen-space wind at the frame edges: speed you can see in a still image.
+function drawSpeedLines(ctx, race) {
+  const car = race.player;
+  const frac = clamp(car.speed / car.def.topSpeed, 0, 1);
+  if (frac < 0.55 && !car.surging) return;
+  const intensity = car.surging ? 1 : (frac - 0.55) / 0.45;
+  ctx.strokeStyle = 'rgba(255,255,255,' + (0.34 * intensity).toFixed(3) + ')';
+  ctx.lineWidth = 2.2;
+  const cx = FIELD_W / 2, cy = FIELD_H / 2;
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2 + Math.sin(race.time * 3 + i) * 0.06;
+    const r0 = 330 + (i % 3) * 55, len = 60 + intensity * 90;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0 * 0.62);
+    ctx.lineTo(cx + Math.cos(a) * (r0 + len), cy + Math.sin(a) * (r0 + len) * 0.62);
+    ctx.stroke();
+  }
+}
