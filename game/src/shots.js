@@ -1,14 +1,16 @@
 // shots.js — deterministic screenshot staging for SLIPSTREAM SURGE GP.
 // Each ?shot= scene places the field, then runs the REAL simulation
 // with autopilot inputs for a fixed number of steps, so every frame is
-// a genuine mid-race state: cover (SURGE burst overtake at the gantry,
-// P4 → P3), start (eight-car grid, five red lights, gantry banner),
-// drift (hairpin slide, tire wear, sector split), finish (rain-soaked
-// Harbor Loop, results + championship table).
+// a genuine mid-race state: cover (brake-window BRAKE BOOST overtake
+// into a hairpin, P5 → P4), start (eight-car grid, five red lights,
+// gantry banner), drift (hairpin slide in dirty air, sector split),
+// finish (rain-soaked Harbor Loop photo finish, results +
+// championship table).
 import { STEP } from './config.js';
 import { pointAtS, nearestOnTrack, gridSlot } from './tracks.js';
-import { createRace, createChampionship, updateRace, finishRace, clearSkidAnchors, spawnConfetti } from './race.js';
+import { createRace, createChampionship, updateRace, finishRace, computePhotoFinish, clearSkidAnchors, spawnConfetti } from './race.js';
 import { autopilotInput } from './ai.js';
+import { brakeZonesFor } from './braking.js';
 
 function estLapTime(track) { return track.length / 185; }
 
@@ -42,36 +44,56 @@ function runSteps(race, steps, playerControl) {
 }
 
 function stageCover(seed, tracks) {
-  // Harbor Loop start straight, lap 2: the player spends a full SURGE
-  // meter and bursts past a rival right at the gantry — SURGE! popup,
-  // wind streaks, P4 → P3 arrow, checkered line and pit lane in frame.
-  const race = createRace({ track: tracks.harbor, mode: { id: 'grandprix', name: 'Grand Prix', laps: 3, rivals: 7 }, playerCarIdx: 5, seed });
+  // Canyon Hairpins, lap 2: the player brakes inside the green
+  // BRAKE WINDOW into the hairpin, cashes the BRAKE BOOST on the
+  // exit and passes a LATE-braking rival whose hot brakes have
+  // faded him wide — BRAKE BOOST popup, green window band and
+  // approach bar lit, thermal gauge mid-range, P5 → P4 arrow,
+  // 150/75 boards upright, tower tags showing the brake traits.
+  const race = createRace({ track: tracks.canyon, mode: { id: 'grandprix', name: 'Grand Prix', laps: 3, rivals: 7 }, playerCarIdx: 5, seed });
   race.phase = 'racing';
-  race.time = 74.2;
-  const ai = race.cars.filter((c) => !c.isPlayer);
-  placeCar(race, ai[0], 392, -16, 238, 2);
-  placeCar(race, ai[1], 326, 14, 234, 2);
-  placeCar(race, ai[2], 196, -26, 222, 2);   // the rival being passed
-  placeCar(race, race.player, 206, 24, 246, 2); // alongside, nose ahead, surging
-  placeCar(race, ai[3], 96, -12, 226, 2);
-  placeCar(race, ai[4], -70, 18, 220, 1);
-  placeCar(race, ai[5], -280, -10, 214, 1);
-  placeCar(race, ai[6], -500, 12, 208, 1);
-  race.player.prevPosition = 4;
+  race.time = 86.4;
   race.pitHintShown = true;
-  // Draft a few steps so streaks and smoke are live, then spend the surge.
-  race.player.surgeMeter = 1;
-  runSteps(race, 10, (r) => {
+  const track = race.track;
+  // The braking zone of the sharpest mid-lap hairpin.
+  let zone = brakeZonesFor(track)[0];
+  let bestCurv = 0;
+  for (const z of brakeZonesFor(track)) {
+    if (z.cornerS < track.length * 0.2 || z.cornerS > track.length * 0.8) continue;
+    const c = Math.abs(pointAtS(track, z.cornerS + 30).curv);
+    if (c > bestCurv) { bestCurv = c; zone = z; }
+  }
+  const cornerS = zone.cornerS;
+  const dir = Math.sign(pointAtS(track, cornerS + 30).curv) || 1;
+  const ai = race.cars.filter((c) => !c.isPlayer);
+  placeCar(race, ai[0], cornerS + 340, -dir * 12, 210, 2);
+  placeCar(race, ai[1], cornerS + 225, dir * 10, 198, 2);
+  placeCar(race, ai[3], cornerS + 95, -dir * 8, 172, 2);
+  placeCar(race, ai[2], cornerS - 70, -dir * 28, 124, 2);  // LATE braker, wide and fading
+  placeCar(race, race.player, cornerS - 140, dir * 16, 238, 2); // in the window, inside line
+  placeCar(race, ai[4], cornerS - 310, -dir * 10, 222, 2);
+  placeCar(race, ai[5], cornerS - 480, dir * 12, 216, 2);
+  placeCar(race, ai[6], cornerS - 660, -dir * 8, 210, 2);
+  ai[2].brakeTag = 'LATE';
+  ai[2].brakes.thermal = 88; // cooked brakes: fade has him running wide
+  race.player.brakes.thermal = 34;
+  race.player.surgeMeter = 0.62;
+  race.player.prevPosition = 5;
+  // Brake inside the window, then let the autopilot drive the corner:
+  // the sim arms the boost on the brake press and pays it at the exit.
+  let step = 0;
+  runSteps(race, 128, (r) => {
+    step++;
+    if (step <= 12) return { steer: dir * 0.25, throttle: false, brake: true, surge: false };
     const input = autopilotInput(r.player, r);
-    input.surge = r.stepCount === 1;
     input.throttle = true;
     return input;
   });
   race.player.tires.wear = 0.34;
   race.player.sectorTimes = [5.42, 5.18];
   race.player.sectors.bestSectors = [5.51, 5.26, null, null];
-  race.posChange = { from: 4, to: 3, until: race.time + 99 };
-  race.popup = { text: 'SURGE!', until: race.time + 99 };
+  race.posChange = { from: 5, to: 4, until: race.time + 99 };
+  race.popup = { text: 'BRAKE BOOST', until: race.time + 99 };
   race.banner = null;
   race.toast = null;
   return { race, camOverride: null, overlay: null };
@@ -122,9 +144,9 @@ function stageDrift(seed, tracks) {
   const dir = Math.sign(hairpin.curv) || 1;
   const ai = race.cars.filter((c) => !c.isPlayer);
   placeCar(race, ai[0], hairpin.s + 250, 10, 152, 2);
-  placeCar(race, ai[1], hairpin.s + 160, -14, 140, 2);
+  placeCar(race, ai[1], hairpin.s + 55, -dir * 12, 152, 2); // rival ahead: the player drifts in its dirty air
   placeCar(race, race.player, hairpin.s - 30, -dir * 16, 198, 2);
-  placeCar(race, ai[2], hairpin.s - 140, 18, 190, 2); // rival behind, clear of the slide
+  placeCar(race, ai[2], hairpin.s - 88, -dir * 10, 196, 2); // rival tucked in the wake: dirty air
   placeCar(race, ai[3], hairpin.s - 260, -10, 206, 2);
   placeCar(race, ai[4], hairpin.s - 400, 16, 214, 2);
   placeCar(race, ai[5], hairpin.s - 550, -14, 210, 2);
@@ -133,7 +155,11 @@ function stageDrift(seed, tracks) {
   p.angle = p.angle + dir * 0.42;
   p.drifting = true; p.driftTime = 0.7; p.driftDir = dir;
   runSteps(race, 30, () => ({ steer: dir * 0.78, throttle: true, brake: true, surge: false }));
+  // Two more steps so the dirty-air state and its turbulence
+  // particles are live in the captured frame.
+  runSteps(race, 2, () => ({ steer: dir * 0.78, throttle: true, brake: true, surge: false }));
   p.boostTime = 1.05;
+  p.brakes.thermal = 58;
   p.tires.wear = 0.63;
   p.sectorTimes = [5.88, 6.12];
   p.sectors.bestSectors = [5.95, 6.54, null, null];
@@ -180,6 +206,15 @@ function stageFinish(seed, tracks) {
     return input;
   });
   finishRace(race); // populate results + championship points the panel shows
+  // A genuine photo finish: P2 (the player) crosses 0.042s behind
+  // the winner and P3 lands 0.187s back — margins the strip reads
+  // straight from these finish times.
+  if (race.player.finishTime != null) {
+    ai[0].finishTime = race.player.finishTime - 0.042;
+    const p3 = race.results[2];
+    if (p3 && p3 !== race.player) { p3.finished = true; p3.finishTime = race.player.finishTime + 0.145; }
+    computePhotoFinish(race);
+  }
   const est = estLapTime(race.track);
   race.results.forEach((car, i) => {
     const pace = 0.968 + i * 0.0068 - (car.skill - 0.97) * 0.05 + (race.rng() - 0.5) * 0.008;

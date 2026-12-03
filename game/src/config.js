@@ -41,13 +41,40 @@ export const RUBBER_BAND_MAX = 0.06;      // capped AI catch-up, keeps field clo
 
 // Opening hook: coaching toasts in the first seconds of a race.
 export const TOAST_DRAFT_HINT = 'Draft a rival to charge SURGE';
-export const TOAST_BRAKE_HINT = 'Brake early — watch the 150 board';
+export const TOAST_BRAKE_HINT = 'Brake in the green window for BRAKE BOOST';
 export const TOAST_PIT_HINT = 'Tires worn? Pit lane refits beside the start';
 
 // Camera + feel.
 export const CAM_LOOKAHEAD = 0.55;        // seconds of velocity lookahead
 export const CAM_ZOOM_FAST = 0.8;         // slight zoom-out at top speed
 export const SHAKE_TIME = 0.28;           // screen shake after a scrape
+
+// BRAKE WINDOW + thermal (v3): every braking zone before a corner has a
+// green window around the 150/75 boards. Start braking inside it and the
+// corner exit pays a BRAKE BOOST; brake late/hard near the apex and the
+// brakes heat up until they fade.
+export const BRAKE_WINDOW_FAR = 190;      // window opens this far before the corner (units)
+export const BRAKE_WINDOW_NEAR = 70;      // window closes this far before the corner
+export const BRAKE_APPROACH_RANGE = 260;  // HUD approach bar length (units)
+export const BRAKE_BOOST_TIME = 1.4;      // seconds of boost after a window hit
+export const BRAKE_BOOST_ACCEL = 105;     // extra acceleration while boosting
+export const BRAKE_BOOST_TOP_MULT = 1.12; // top-speed multiplier while boosting
+export const BRAKE_HEAT_LATE_RATE = 115;  // thermal per second braking late near the apex
+export const BRAKE_HEAT_WINDOW_RATE = 10; // thermal per second braking inside the window
+export const BRAKE_HEAT_CRUISE_RATE = 5;  // thermal per second braking anywhere else
+export const BRAKE_COOL_RATE = 7;         // thermal shed per second off the brakes at speed
+export const BRAKE_FADE_START = 55;       // thermal where fade begins
+export const BRAKE_FADE_MAX_LOSS = 0.45;  // brake force lost at 100 thermal
+
+// DIRTY AIR (v3): the slipstream is two-sided. Drafting on a straight
+// charges surge; following a rival closely through a corner costs grip.
+export const DIRTY_AIR_DIST = 88;         // max gap for dirty air to bite
+export const DIRTY_AIR_CURV = 0.0028;     // curvature that counts as "in a corner"
+export const DIRTY_AIR_GRIP_MULT = 0.82;  // grip kept in dirty air
+export const DIRTY_AIR_TURN_MULT = 0.9;   // steering kept in dirty air
+
+// PHOTO FINISH (v3): a P1–P2 margin under this is called a photo finish.
+export const PHOTO_FINISH_MARGIN = 0.1;   // seconds
 
 export const MODES = {
   grandprix: { id: 'grandprix', name: 'Grand Prix', laps: RACE_LAPS, rivals: 7 },

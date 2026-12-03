@@ -3,7 +3,7 @@
 // something (a lap counts only after every gate in order), live positions
 // and gaps, lap/sector times, finish order, championship points, and the
 // time-trial ghost. Physics moves cars; this file decides what it means.
-import { STEP, LIGHT_INTERVAL, FALSE_START_HOLD, CHAMP_POINTS, SECTOR_COUNT, TOAST_DRAFT_HINT, TOAST_BRAKE_HINT, TOAST_PIT_HINT } from './config.js';
+import { STEP, LIGHT_INTERVAL, FALSE_START_HOLD, CHAMP_POINTS, SECTOR_COUNT, PHOTO_FINISH_MARGIN, TOAST_DRAFT_HINT, TOAST_BRAKE_HINT, TOAST_PIT_HINT } from './config.js';
 import { makeRng, rngRange, shuffleSeeded, clamp } from './random.js';
 import { gridSlot, sectorGateS, nearestOnTrack } from './tracks.js';
 import { CARS, DRIVER_NAMES } from './cars.js';
@@ -39,6 +39,7 @@ export function createRace(opts) {
     results: null, champ: opts.champ || null, shake: 0,
     weather: createWeather(track),
     toast: null, toastStage: 0, posChange: null, pitHintShown: false,
+    photoFinish: null,
   };
   const playerDef = CARS[playerCarIdx];
   const aiDefs = shuffleSeeded(rng, CARS.filter((c) => c.id !== playerDef.id));
@@ -62,8 +63,11 @@ export function createRace(opts) {
     car.lineOffset = entry.isPlayer ? 0 : rngRange(rng, -16, 16);
     car.aggression = entry.isPlayer ? 0.5 : rngRange(rng, 0.25, 0.95);
     // Rival style tags shown in the position tower: AGG lunges, DEF
-    // guards the inside, SMOOTH is quick and clean.
+    // guards the inside, SMOOTH is quick and clean. The brake trait
+    // rides beside it: LATE brakers dive deep and cook their brakes,
+    // EARLY brakers hit the green window and boost out.
     car.styleTag = entry.isPlayer ? 'YOU' : car.aggression > 0.68 ? 'AGG' : car.aggression < 0.42 ? 'DEF' : 'SMOOTH';
+    car.brakeTag = entry.isPlayer ? 'EARLY' : (rng() < 0.5 ? 'LATE' : 'EARLY');
     car.launchDelay = entry.isPlayer ? 0 : rngRange(rng, 0.04, 0.34);
     car.gridSlot = slot;
     race.cars.push(car);
@@ -161,11 +165,19 @@ function handleCarEvents(race, car, spawnAmbient) {
     } else if (ev.type === 'pitRefitDone' && car.isPlayer) {
       setPopup(race, 'FRESH TIRES — GO!', 1.8);
       race.audioCues.push({ type: 'boost' });
+    } else if (ev.type === 'brakeBoost' && car.isPlayer) {
+      setPopup(race, 'BRAKE BOOST', 1.5);
+      race.audioCues.push({ type: 'boost' });
+    } else if (ev.type === 'brakeFade' && car.isPlayer) {
+      setPopup(race, 'BRAKE FADE!', 1.5);
+      race.audioCues.push({ type: 'scrape' });
     }
   }
   if (spawnAmbient !== false) {
     if (car.smoking) spawnSmoke(race, car);
     if (car.surging) spawnSurgeStreaks(race, car);
+    if (car.brakes && car.brakes.boostTime > 0) spawnBrakeBoostStreaks(race, car);
+    if (car.dirtyAir && car.dirtyAirTarget) spawnTurbulence(race, car.dirtyAirTarget);
     if (sprayIntensity(car, race) > 0.15 && race.stepCount % 2 === 0) spawnSpray(race, car);
   }
 }
@@ -239,12 +251,38 @@ function updatePositions(race) {
   p.prevPosition = p.position;
 }
 
+// PHOTO FINISH: the top-three margins from real finish times. A
+// P1–P2 gap under PHOTO_FINISH_MARGIN earns the label; the strip
+// reads "P1 2:32.358 · P2 +0.042s · P3 +0.187s".
+export function computePhotoFinish(race) {
+  const results = race.results || race.finishOrder;
+  if (!results || results.length < 2) { race.photoFinish = null; return null; }
+  const top = results.slice(0, 3);
+  if (top[0].finishTime == null || top[1].finishTime == null) { race.photoFinish = null; return null; }
+  const fmt = (t) => {
+    const m = Math.floor(t / 60), s = t - m * 60;
+    return m + ':' + s.toFixed(3).padStart(6, '0');
+  };
+  const margins = top.map((car, i) => (i === 0 ? 0 : car.finishTime - top[0].finishTime));
+  const isPhoto = margins[1] < PHOTO_FINISH_MARGIN;
+  const parts = top.map((car, i) => (i === 0
+    ? 'P1 ' + fmt(car.finishTime)
+    : 'P' + (i + 1) + ' +' + margins[i].toFixed(3) + 's'));
+  race.photoFinish = {
+    isPhoto,
+    margins,
+    text: (isPhoto ? 'PHOTO FINISH — ' : 'TOP 3 — ') + parts.join(' · '),
+  };
+  return race.photoFinish;
+}
+
 export function finishRace(race) {
   race.phase = 'finished';
   const rest = race.cars.filter((c) => !c.finished)
     .sort((a, b) => b.totalProgress - a.totalProgress);
   race.results = [...race.finishOrder, ...rest];
   race.results.forEach((car, i) => { car.position = i + 1; });
+  computePhotoFinish(race);
   if (race.champ) {
     race.results.forEach((car, i) => {
       const pts = CHAMP_POINTS[i] || 0;
@@ -323,6 +361,26 @@ function spawnSpray(race, car) {
     life: 0, maxLife: 0.5, size: 6 + race.rng() * 7,
   });
 }
+// Turbulence boiling off the back of the car ahead: dirty air you can
+// see in a still frame.
+function spawnTurbulence(race, lead) {
+  const fx = Math.cos(lead.angle), fy = Math.sin(lead.angle);
+  const nx = -fy, ny = fx;
+  const side = race.rng() > 0.5 ? 1 : -1;
+  race.particles.push({
+    kind: 'turb', x: lead.x - fx * 26 + nx * side * 9, y: lead.y - fy * 26 + ny * side * 9,
+    vx: -fx * 55 + nx * side * 26, vy: -fy * 55 + ny * side * 26,
+    life: 0, maxLife: 0.55, size: 8 + race.rng() * 7, rot: race.rng() * 6.28,
+  });
+}
+function spawnBrakeBoostStreaks(race, car) {
+  const fx = Math.cos(car.angle), fy = Math.sin(car.angle);
+  const side = race.rng() > 0.5 ? 1 : -1;
+  race.particles.push({
+    kind: 'bstreak', x: car.x + (-fy) * side * 15, y: car.y + fx * side * 15,
+    vx: -fx * 300, vy: -fy * 300, life: 0, maxLife: 0.2, size: 24, angle: car.angle,
+  });
+}
 function spawnSurgeStreaks(race, car) {
   const fx = Math.cos(car.angle), fy = Math.sin(car.angle);
   const side = race.rng() > 0.5 ? 1 : -1;
@@ -351,6 +409,7 @@ function updateParticles(race, dt) {
     p.x += p.vx * dt; p.y += p.vy * dt;
     if (p.kind === 'confetti') { p.vy += 130 * dt; p.rot += p.vr * dt; p.vx *= 0.99; }
     if (p.kind === 'smoke') { p.size += 26 * dt; p.vx *= 0.96; p.vy *= 0.96; }
+    if (p.kind === 'turb') { p.size += 20 * dt; p.rot += 7 * dt; p.vx *= 0.97; p.vy *= 0.97; }
   }
   if (ps.length > 700) ps.splice(0, ps.length - 700);
 }

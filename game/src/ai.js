@@ -78,9 +78,19 @@ export function aiInput(car, race) {
   const targetAngle = Math.atan2(ty - car.y, tx - car.x);
   input.steer = clamp(wrapAngle(targetAngle - car.angle) * 2.3, -1, 1);
 
-  // Brake for the corner the road is about to throw at us.
-  const vCorner = cornerSpeedFor(track, car.near.s, 240 + car.vf * 0.7, car.skill);
-  const brakePoint = vCorner * (0.94 + car.aggression * 0.1);
+  // Brake for the corner the road is about to throw at us. The brake
+  // trait shapes how: EARLY brakers lift sooner and brake inside the
+  // green window, collecting BRAKE BOOST on the exit; LATE brakers
+  // carry speed deeper, brake harder near the apex, and pay for it in
+  // brake temperature — faded brakes make them run wide.
+  const lateBraker = car.brakeTag === 'LATE';
+  const brakeLook = lateBraker ? 150 + car.vf * 0.45 : 300 + car.vf * 0.8;
+  const vCorner = cornerSpeedFor(track, car.near.s, brakeLook, car.skill);
+  let brakePoint = vCorner * (0.94 + car.aggression * 0.1);
+  if (lateBraker) brakePoint *= 0.93; else brakePoint *= 1.05;
+  // Faded brakes: a LATE braker with hot brakes backs off earlier —
+  // the pedal simply has less to give.
+  if (car.brakes && car.brakes.thermal > 65) brakePoint *= 1.08;
   if (car.vf > brakePoint + 4) {
     input.throttle = false;
     input.brake = true;

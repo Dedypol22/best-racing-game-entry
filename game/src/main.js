@@ -3,7 +3,8 @@
 // the deterministic fixed-step loop, input, rendering, HUD and audio.
 // ?shot=cover|start|drift|finish stages a screenshot scene instead.
 import { STEP, MODES } from './config.js';
-import { TRACK_DEFS, buildTrack } from './tracks.js';
+import { TRACK_DEFS, buildTrack, pointAtS } from './tracks.js';
+import { clamp, wrapAngle } from './random.js';
 import { createRace, updateRace, finishRace, createChampionship } from './race.js';
 import { resetCarToTrack } from './physics.js';
 import { computeCamera, drawWorld } from './render.js';
@@ -197,6 +198,26 @@ window.__race = {
   snapshot() {
     if (!race) return { screen: ui.screen, race: null };
     const p = race.player;
+    // Steering telemetry for headless keyboard probes. Pure
+    // observation: it aims at a centerline point ahead using the
+    // same pointAtS lookahead geometry the AI steers with
+    // (ai.js), minus the AI's per-driver line offset so the
+    // signal stays a clean centerline error. Never touches
+    // race state. lineError > 0 means the target sits clockwise
+    // (right) of the nose, so steer right (D / ArrowRight) to
+    // converge; lateral > 0 means the car is right of the
+    // centerline; cornerDir is the next bend's direction.
+    const track = race.track;
+    const lookahead = clamp(60 + Math.max(p.vf, 0) * 0.55, 60, 240);
+    const aheadP = pointAtS(track, p.near.s + lookahead);
+    const targetAngle = Math.atan2(aheadP.y - p.y, aheadP.x - p.x);
+    const lineError = Math.round(wrapAngle(targetAngle - p.angle) * 1000) / 1000 || 0;
+    const lateral = Math.round(p.near.lat * 10) / 10 || 0;
+    let cornerDir = 0;
+    for (let d = 30; d <= 700; d += 25) {
+      const c = pointAtS(track, p.near.s + d).curv;
+      if (Math.abs(c) >= 0.0018) { cornerDir = c > 0 ? 1 : -1; break; }
+    }
     return {
       screen: ui.screen, phase: race.phase, time: race.time,
       track: race.track.id, mode: race.mode.id,
@@ -208,10 +229,23 @@ window.__race = {
       weather: race.weather ? race.weather.kind : 'dry',
       sectorSplit: p.sectors && p.sectors.lastSplit ? p.sectors.lastSplit.label + ' ' + p.sectors.lastSplit.delta.toFixed(2) : null,
       posChange: race.posChange ? 'P' + race.posChange.from + '->P' + race.posChange.to : null,
+      brakeBoost: p.brakes ? p.brakes.boostTime > 0 : false,
+      brakeBoostTime: p.brakes ? Math.round(p.brakes.boostTime * 100) / 100 : 0,
+      brakeThermal: p.brakes ? Math.round(p.brakes.thermal) : 0,
+      brakeFade: p.brakes ? Math.round(p.brakes.fade * 100) / 100 : 0,
+      inBrakeWindow: p.brakes ? p.brakes.inWindow : false,
+      brakeWindowArmed: p.brakes ? p.brakes.armed : false,
+      distToCorner: p.brakes && p.brakes.distToCorner != null ? Math.round(p.brakes.distToCorner) : null,
+      lineError, lateral, cornerDir,
+      dirtyAir: !!p.dirtyAir,
+      photoFinish: race.photoFinish ? race.photoFinish.text : null,
       standings: (race.standings || race.cars).map((c) => c.driverName),
       cars: race.cars.map((c) => ({
         name: c.driverName, car: c.def.id, lap: c.lap, position: c.position,
         speedKmh: c.speedKmh, finished: c.finished,
+        styleTag: c.styleTag, brakeTag: c.brakeTag,
+        brakeThermal: c.brakes ? Math.round(c.brakes.thermal) : 0,
+        dirtyAir: !!c.dirtyAir,
       })),
     };
   },

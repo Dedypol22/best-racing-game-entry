@@ -39,6 +39,7 @@ export function drawWorld(ctx, race, cam) {
   drawGround(ctx, track, view);
   drawScenery(ctx, track, view, false);
   drawTrackSurface(ctx, track);
+  drawBrakeWindowZone(ctx, race, view);
   drawPitLane(ctx, track, view);
   drawSectorGates(ctx, track, view);
   drawSkidMarks(ctx, race, view);
@@ -202,6 +203,49 @@ export function drawStartGantry(ctx, race) {
     ctx.fillStyle = racing ? '#2fe07a' : (i < race.lightsLit ? '#ff3b30' : '#3a3f47');
     ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1.2; ctx.stroke();
+  }
+}
+
+// The green brake window painted on the road itself: a translucent
+// band across the braking zone nearest the player, so "brake here"
+// reads at racing speed and in a still screenshot.
+function drawBrakeWindowZone(ctx, race, view) {
+  const track = race.track;
+  const p = race.player;
+  if (!p || !p.brakes) return;
+  // Show the zone being approached, or the zone just hit while its
+  // boost payout is still fresh in the frame.
+  let cornerS;
+  if (p.brakes.hitFlash > 0 && p.brakes.lastZoneS >= 0 && (p.brakes.distToCorner == null || p.brakes.distToCorner > 340)) {
+    cornerS = p.brakes.lastZoneS;
+  } else if (p.brakes.distToCorner != null && p.brakes.distToCorner <= 340) {
+    cornerS = p.near.s + p.brakes.distToCorner;
+  } else return;
+  const w = track.width;
+  const lit = p.brakes.inWindow || p.brakes.hitFlash > 0;
+  ctx.fillStyle = lit ? 'rgba(55,224,139,0.30)' : 'rgba(55,224,139,0.16)';
+  ctx.beginPath();
+  let first = true;
+  for (let s = cornerS - 190; s <= cornerS - 70; s += 14) {
+    const q = pointAtS(track, s);
+    const x = q.x - q.nx * (w / 2 - 4), y = q.y - q.ny * (w / 2 - 4);
+    if (first) { ctx.moveTo(x, y); first = false; } else ctx.lineTo(x, y);
+  }
+  for (let s = cornerS - 70; s >= cornerS - 190; s -= 14) {
+    const q = pointAtS(track, s);
+    ctx.lineTo(q.x + q.nx * (w / 2 - 4), q.y + q.ny * (w / 2 - 4));
+  }
+  ctx.closePath();
+  ctx.fill();
+  // Window entry/exit lines across the road.
+  ctx.strokeStyle = lit ? '#37e08b' : 'rgba(55,224,139,0.6)';
+  ctx.lineWidth = 3;
+  for (const s of [cornerS - 190, cornerS - 70]) {
+    const q = pointAtS(track, s);
+    ctx.beginPath();
+    ctx.moveTo(q.x - q.nx * w / 2, q.y - q.ny * w / 2);
+    ctx.lineTo(q.x + q.nx * w / 2, q.y + q.ny * w / 2);
+    ctx.stroke();
   }
 }
 
@@ -419,6 +463,33 @@ function drawCars(ctx, race) {
         ctx.stroke();
       }
     }
+    // BRAKE BOOST: green streaks streaming past a car cashing in a
+    // brake-window hit — the reward is visible in a still frame.
+    if (car.brakes && car.brakes.boostTime > 0) {
+      ctx.strokeStyle = 'rgba(55,224,139,0.92)';
+      ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+      const fx = Math.cos(car.angle), fy = Math.sin(car.angle);
+      const nx = -fy, ny = fx;
+      for (const off of [-21, -11, 11, 21]) {
+        ctx.beginPath();
+        ctx.moveTo(car.x + fx * 30 + nx * off, car.y + fy * 30 + ny * off);
+        ctx.lineTo(car.x - fx * 48 + nx * off, car.y - fy * 48 + ny * off);
+        ctx.stroke();
+      }
+    }
+    // Hot brakes glow: orange discs at the wheels once thermal
+    // climbs toward fade, so a LATE braker's trouble reads visually.
+    if (car.brakes && car.brakes.thermal > 55) {
+      const fx = Math.cos(car.angle), fy = Math.sin(car.angle);
+      const nx = -fy, ny = fx;
+      const glow = Math.min(1, (car.brakes.thermal - 55) / 45);
+      ctx.fillStyle = 'rgba(255,110,40,' + (0.35 + 0.45 * glow).toFixed(3) + ')';
+      for (const [lx, ly] of [[15, -12], [15, 12], [-15, -12], [-15, 12]]) {
+        ctx.beginPath();
+        ctx.arc(car.x + fx * lx + nx * ly, car.y + fy * lx + ny * ly, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
     // Surge wind: bright streaks streaming past a surging car.
     if (car.surging) {
       ctx.strokeStyle = 'rgba(125,249,255,0.9)';
@@ -529,6 +600,21 @@ function drawParticles(ctx, race, view, layer) {
       ctx.strokeStyle = 'rgba(255,190,60,' + (1 - t).toFixed(3) + ')';
       ctx.lineWidth = 2;
       ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.03, p.y - p.vy * 0.03); ctx.stroke();
+    } else if (p.kind === 'turb' && layer === 'under') {
+      // Dirty-air turbulence: gray swirl arcs boiling off the car ahead.
+      ctx.strokeStyle = 'rgba(200,205,215,' + (0.6 * (1 - t)).toFixed(3) + ')';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, p.rot, p.rot + 4.2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * 0.55, p.rot + 2, p.rot + 5.6);
+      ctx.stroke();
+    } else if (p.kind === 'bstreak' && layer === 'over') {
+      ctx.strokeStyle = 'rgba(120,255,180,' + (0.85 * (1 - t)).toFixed(3) + ')';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x - Math.cos(p.angle) * p.size, p.y - Math.sin(p.angle) * p.size); ctx.stroke();
     } else if (p.kind === 'streak' && layer === 'over') {
       ctx.strokeStyle = 'rgba(190,240,255,' + (0.85 * (1 - t)).toFixed(3) + ')';
       ctx.lineWidth = 2.6;

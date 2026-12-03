@@ -9,11 +9,14 @@ import {
   DRIFT_MIN_SPEED, DRIFT_GRIP_MULT, DRIFT_TURN_MULT, DRIFT_BOOST_TIME,
   DRIFT_BOOST_ACCEL, DRIFT_MIN_TIME, OFFTRACK_DRAG, OFFTRACK_TOP_MULT,
   WALL_MARGIN, SCRAPE_SPEED_LOSS, KMH_PER_UNIT,
+  BRAKE_BOOST_ACCEL, BRAKE_BOOST_TOP_MULT,
+  DIRTY_AIR_DIST, DIRTY_AIR_CURV, DIRTY_AIR_GRIP_MULT, DIRTY_AIR_TURN_MULT,
 } from './config.js';
 import { clamp, wrapAngle } from './random.js';
-import { nearestOnTrack, pointAtS } from './tracks.js';
+import { nearestOnTrack, pointAtS, curvatureAhead } from './tracks.js';
 import { createTireState, tireGripFactor, updateTireWear, updatePitRefit } from './tires.js';
 import { createSectorTracker } from './sectors.js';
+import { createBrakeState, updateBraking, brakeForceFactor } from './braking.js';
 
 const LAT_ACCEL_CAP = 310;   // lateral grip limit: demand past this = understeer
 const BRAKE_DECEL = 185;
@@ -32,6 +35,8 @@ export function makeCarState(def, driverName, isPlayer) {
     lapStart: 0, lastLap: null, bestLap: null, sectorTimes: [], finished: false,
     finishTime: null, holdTime: 0, events: [], skill: 1, lineOffset: 0, aggression: 0.5,
     tires: createTireState(), sectors: createSectorTracker(), styleTag: 'SMOOTH',
+    brakes: createBrakeState(), brakeTag: 'EARLY',
+    dirtyAir: false, dirtyAirTarget: null,
     prevPosition: 8,
   };
 }
@@ -65,9 +70,34 @@ export function stepCarPhysics(car, input, race, dt) {
   const draft = computeSlipstream(car, race.cars);
   car.drafting = !!draft;
   car.draftTarget = draft;
+  // DIRTY AIR: the slipstream's dark side. Tucked behind a rival on a
+  // straight the draft is pure gain, but follow that closely through a
+  // corner and the turbulent wake steals grip — the car pushes wide
+  // until it drops out of the wake or the road straightens. The wake
+  // is wider than the surge cone: any rival close ahead in a corner
+  // counts, even mid-drift when headings diverge.
+  car.dirtyAir = false;
+  car.dirtyAirTarget = null;
+  {
+    let wake = null, wakeDist = 1e9;
+    for (const r of race.cars) {
+      if (r === car || r.finished) continue;
+      const dx = r.x - car.x, dy = r.y - car.y;
+      const d = Math.hypot(dx, dy);
+      if (d < 16 || d > DIRTY_AIR_DIST || d >= wakeDist) continue;
+      if (Math.abs(wrapAngle(Math.atan2(dy, dx) - car.angle)) > 0.95) continue;
+      wake = r; wakeDist = d;
+    }
+    const cornerDemand = Math.max(Math.abs(car.near.curv || 0), curvatureAhead(track, car.near.s, 130));
+    if (wake && cornerDemand > DIRTY_AIR_CURV && car.vf > 85) {
+      car.dirtyAir = true;
+      car.dirtyAirTarget = wake;
+    }
+  }
   if (draft && car.surgeTime <= 0) {
     const d = Math.hypot(draft.x - car.x, draft.y - car.y);
-    car.surgeMeter = clamp(car.surgeMeter + SURGE_FILL_RATE * (1.15 - d / SURGE_CONE_DIST) * dt, 0, 1);
+    const fill = SURGE_FILL_RATE * (1.15 - d / SURGE_CONE_DIST) * (car.dirtyAir ? 0.45 : 1);
+    car.surgeMeter = clamp(car.surgeMeter + fill * dt, 0, 1);
   } else if (car.surgeTime <= 0) {
     car.surgeMeter = clamp(car.surgeMeter - SURGE_DRAIN_RATE * dt, 0, 1);
   }
@@ -87,6 +117,9 @@ export function stepCarPhysics(car, input, race, dt) {
   // --- where are we on the road? ------------------------------------------
   car.near = nearestOnTrack(track, car.x, car.y, car.near.idx);
   car.offTrack = Math.abs(car.near.lat) > track.width / 2;
+
+  // --- brake window + thermal ---------------------------------------------
+  updateBraking(car, input, race, dt);
 
   // --- steering, grip, understeer ------------------------------------------
   const fx = Math.cos(car.angle), fy = Math.sin(car.angle);
@@ -112,11 +145,15 @@ export function stepCarPhysics(car, input, race, dt) {
     }
   }
 
-  // Effective grip: car setup × tire wear × weather. Worn tires and a
-  // wet road both lower the cap, so braking points genuinely move.
-  const gripEff = def.grip * tireGripFactor(car) * (race.weather ? race.weather.gripMult : 1);
+  // Effective grip: car setup × tire wear × weather × dirty air. Worn
+  // tires, a wet road and a rival's turbulent wake all lower the cap,
+  // so braking points genuinely move and following through a corner
+  // pushes the car wide.
+  const gripEff = def.grip * tireGripFactor(car) * (race.weather ? race.weather.gripMult : 1)
+    * (car.dirtyAir ? DIRTY_AIR_GRIP_MULT : 1);
   const speedFrac = clamp(Math.abs(car.vf) / def.topSpeed, 0, 1);
-  let turnRate = input.steer * 2.35 * gripEff * clamp(Math.abs(car.vf) / 55, 0, 1) * (1 - 0.32 * speedFrac);
+  let turnRate = input.steer * 2.35 * gripEff * clamp(Math.abs(car.vf) / 55, 0, 1) * (1 - 0.32 * speedFrac)
+    * (car.dirtyAir ? DIRTY_AIR_TURN_MULT : 1);
   if (car.drifting) turnRate *= DRIFT_TURN_MULT * def.driftFactor;
   if (car.vf < 0) turnRate = -turnRate;
   // Understeer: lateral demand beyond the grip cap is simply not delivered,
@@ -134,6 +171,7 @@ export function stepCarPhysics(car, input, race, dt) {
   // --- engine, brakes, surfaces --------------------------------------------
   let topEff = def.topSpeed * car.topMult;
   if (car.surging) topEff *= SURGE_TOP_MULT;
+  if (car.brakes.boostTime > 0) topEff *= BRAKE_BOOST_TOP_MULT;
   if (car.offTrack) topEff *= OFFTRACK_TOP_MULT * (def.silhouette === 'pickup' ? 1.35 : 1);
   car.throttle = input.throttle ? 1 : 0;
   car.braking = !!input.brake;
@@ -145,11 +183,13 @@ export function stepCarPhysics(car, input, race, dt) {
     car.vf += accel * clamp(1 - car.vf / topEff, 0, 1) * dt + accel * 0.12 * dt;
   }
   if (input.brake && !car.drifting) {
-    car.vf -= BRAKE_DECEL * (race.weather ? race.weather.brakeMult : 1) * dt;
+    // Thermal fade: overheated brakes deliver less and less force.
+    car.vf -= BRAKE_DECEL * (race.weather ? race.weather.brakeMult : 1) * brakeForceFactor(car) * dt;
     if (car.vf < -REVERSE_TOP) car.vf = -REVERSE_TOP;
   }
   if (car.drifting) car.vf -= 16 * dt; // sliding scrubs speed
   if (car.boostTime > 0) car.vf += DRIFT_BOOST_ACCEL * dt;
+  if (car.brakes.boostTime > 0) car.vf += BRAKE_BOOST_ACCEL * dt; // BRAKE BOOST payout
   car.vf -= car.vf * 0.1 * dt; // rolling drag
   if (car.offTrack && car.vf > topEff) car.vf -= OFFTRACK_DRAG * 60 * dt;
   if (!input.throttle && !input.brake && Math.abs(car.vf) < 4) car.vf = 0;
@@ -227,5 +267,7 @@ export function resetCarToTrack(car, track) {
   car.angle = Math.atan2(p.ty, p.tx);
   car.vx = p.tx * 40; car.vy = p.ty * 40;
   car.drifting = false;
+  car.brakes.armed = false;
+  car.brakes.boostTime = 0;
   car.near = nearestOnTrack(track, car.x, car.y, p.idx);
 }

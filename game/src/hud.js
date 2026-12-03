@@ -10,6 +10,7 @@ import { drawCarShape } from './cars.js';
 import { championshipStandings } from './race.js';
 import { tireWearPercent, tireWearColor } from './tires.js';
 import { activeSectorSplit, formatSectorDelta, sectorSplitColor } from './sectors.js';
+import { BRAKE_WINDOW_BAR } from './braking.js';
 
 function panel(ctx, x, y, w, h, alpha) {
   ctx.fillStyle = 'rgba(10,13,20,' + (alpha == null ? 0.72 : alpha) + ')';
@@ -35,11 +36,13 @@ export function drawHud(ctx, race, ui) {
   drawLapPanel(ctx, race);
   drawPositionPanel(ctx, race);
   drawMinimap(ctx, race, FIELD_W - 212, 12, 200, 152);
-  drawPositionTower(ctx, race, FIELD_W - 212, 172, 200);
+  drawPositionTower(ctx, race, FIELD_W - 230, 172, 218);
   // The finish overlay owns the bottom strip; hide the corner panels there.
   if (!(ui && ui.finishOverlay)) {
     drawSpeedReadout(ctx, race);
     drawSurgeMeter(ctx, race);
+    drawBrakePanel(ctx, race);
+    drawDirtyAirCallout(ctx, race);
   }
   drawSectorSplitPopup(ctx, race);
   drawToast(ctx, race);
@@ -165,13 +168,16 @@ function drawPositionTower(ctx, race, x, y, w) {
     ctx.fillStyle = car.def.color;
     ctx.fillRect(x + 28, ry + 3, 11, 10);
     text(ctx, car.driverName, x + 46, ry + 13, 13, car.isPlayer ? '#ffd23f' : '#e8eef7');
-    // Rival style tag right after the name: AGG lunges, DEF guards,
-    // SMOOTH is clean and quick. Measured so it never hits the gap.
+    // Rival tags right after the name: style (AGG lunges, DEF guards,
+    // SMOOTH is clean) + brake trait (LATE dives deep and cooks the
+    // brakes, EARLY hits the window and boosts out). Measured so the
+    // tag never hits the gap readout.
     ctx.font = 'bold 13px system-ui, sans-serif';
     const nameW = ctx.measureText(car.driverName).width;
     if (!car.isPlayer && car.styleTag) {
       const tagColor = car.styleTag === 'AGG' ? '#ff8c42' : car.styleTag === 'DEF' ? '#7df9ff' : '#37c978';
-      text(ctx, car.styleTag, x + 54 + nameW, ry + 13, 9.5, tagColor);
+      const tag = car.styleTag + '·' + (car.brakeTag || 'EARLY');
+      text(ctx, tag, x + 54 + nameW, ry + 13, 9.5, tagColor);
     }
     if (car.tires && car.tires.inPitLane) text(ctx, 'PIT', x + 54 + nameW, ry + 13, 9.5, '#ffd23f');
     const gap = i === 0 ? 'LEADER' : formatGap(car.gapAhead == null ? null : cumulativeGap(sorted, i));
@@ -180,6 +186,84 @@ function drawPositionTower(ctx, race, x, y, w) {
 }
 function cumulativeGap(sorted, i) {
   return Math.abs(sorted[0].totalProgress - sorted[i].totalProgress) / 175;
+}
+
+// BRAKE WINDOW panel, stacked above the surge meter so the road
+// stays clear: an approach bar whose green segment is the window
+// (the marker is the car, the right edge is the corner), plus the
+// brake thermal gauge that reddens toward fade.
+function drawBrakePanel(ctx, race) {
+  const p = race.player;
+  const b = p.brakes;
+  if (!b) return;
+  // Grows upward only: the bottom edge stays at FIELD_H - 158 so
+  // the surge meter below keeps its exact place.
+  const x = 12, y = FIELD_H - 234, w = 330, h = 76;
+  panel(ctx, x, y, w, h);
+  const lit = b.inWindow || b.hitFlash > 0;
+  if (lit) {
+    ctx.strokeStyle = '#37e08b'; ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, 10); ctx.stroke();
+  }
+  // Header row: title left, status as a measured pill right. The
+  // pill's left edge comes from the text width, so it can never
+  // run into the title; BRAKE TEMP sits on its own label line
+  // above the thermal gauge, clear of the pill.
+  text(ctx, 'BRAKE WINDOW', x + 14, y + 18, 13, '#37e08b');
+  const status = b.boostTime > 0 ? 'BRAKE BOOST!' : b.armed ? 'BOOST ARMED' : b.inWindow ? 'BRAKE NOW!' : 'HIT THE GREEN';
+  const statusColor = b.boostTime > 0 || b.inWindow ? '#ffd23f' : b.armed ? '#37e08b' : '#8fa3bd';
+  ctx.font = 'bold 12px system-ui, sans-serif';
+  const sw = ctx.measureText(status).width + 20;
+  const sx = x + w - 14 - sw;
+  ctx.fillStyle = b.boostTime > 0 || b.inWindow ? 'rgba(255,210,63,0.18)' : b.armed ? 'rgba(55,224,139,0.15)' : 'rgba(255,255,255,0.08)';
+  ctx.beginPath(); ctx.roundRect(sx, y + 4, sw, 19, 9); ctx.fill();
+  ctx.strokeStyle = statusColor; ctx.lineWidth = 1; ctx.stroke();
+  text(ctx, status, sx + sw / 2, y + 18, 12, statusColor, 'center');
+  const tx = x + 224;
+  text(ctx, 'BRAKE TEMP', tx, y + 36, 10, '#9fd8ff');
+  // Approach bar: left = 260 units out, right = corner. Green = window.
+  const bx = x + 14, bw = 196, by = y + 44;
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.fillRect(bx, by, bw, 11);
+  ctx.fillStyle = lit ? '#37e08b' : 'rgba(55,224,139,0.55)';
+  ctx.fillRect(bx + bw * BRAKE_WINDOW_BAR.from, by, bw * (BRAKE_WINDOW_BAR.to - BRAKE_WINDOW_BAR.from), 11);
+  ctx.fillStyle = '#ff5a4e';
+  ctx.fillRect(bx + bw - 3, by - 2, 3, 15); // corner tick
+  if (b.windowFrac != null) {
+    const mx = bx + bw * clamp(b.windowFrac, 0, 1);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(mx, by - 4); ctx.lineTo(mx - 5, by - 11); ctx.lineTo(mx + 5, by - 11);
+    ctx.closePath(); ctx.fill();
+    ctx.fillRect(mx - 1, by, 2, 11);
+  }
+  text(ctx, '150', bx + bw * BRAKE_WINDOW_BAR.from - 2, by + 24, 9, '#8fa3bd');
+  text(ctx, '75', bx + bw * BRAKE_WINDOW_BAR.to - 6, by + 24, 9, '#8fa3bd');
+  // Thermal gauge: green → amber → red, FADE! past the fade point.
+  const tw = 92;
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.fillRect(tx, by, tw, 11);
+  const tColor = b.thermal < 45 ? '#37c978' : b.thermal < 70 ? '#ffb347' : '#ff5a4e';
+  ctx.fillStyle = tColor;
+  ctx.fillRect(tx, by, tw * clamp(b.thermal / 100, 0, 1), 11);
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(tx + tw * 0.55, by - 2); ctx.lineTo(tx + tw * 0.55, by + 13); ctx.stroke();
+  text(ctx, b.fade > 0.12 ? 'FADE! ' + Math.round(b.thermal) + '°' : Math.round(b.thermal) + '°', tx + tw, by + 24, 10, b.fade > 0.12 ? '#ff5a4e' : '#8fa3bd', 'right');
+}
+
+// DIRTY AIR callout: an amber pill under the position panel while
+// the wake is stealing grip.
+function drawDirtyAirCallout(ctx, race) {
+  const p = race.player;
+  if (!p.dirtyAir || race.phase !== 'racing') return;
+  const label = 'DIRTY AIR — GRIP DOWN';
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  const w = ctx.measureText(label).width + 36;
+  const x = FIELD_W / 2 - w / 2, y = 260;
+  ctx.fillStyle = 'rgba(80,50,8,0.9)';
+  ctx.beginPath(); ctx.roundRect(x, y, w, 30, 8); ctx.fill();
+  ctx.strokeStyle = '#ffb347'; ctx.lineWidth = 2; ctx.stroke();
+  text(ctx, label, FIELD_W / 2, y + 21, 15, '#ffe0ae', 'center');
 }
 
 function drawSpeedReadout(ctx, race) {
@@ -207,7 +291,7 @@ export function drawSurgeMeter(ctx, race) {
   // ('DRAFT A RIVAL TO CHARGE') can never run into the title.
   text(ctx, 'SLIPSTREAM SURGE', x + 14, y + 21, 14, '#7df9ff');
   const full = p.surgeMeter >= 0.999;
-  const state = p.surging ? 'SURGE!' : full ? 'SPACE = SURGE!' : p.drafting ? 'DRAFTING…' : p.boostTime > 0 ? 'DRIFT BOOST' : p.drifting ? 'DRIFTING…' : 'DRAFT TO CHARGE';
+  const state = p.surging ? 'SURGE!' : full ? 'SPACE = SURGE!' : p.dirtyAir ? 'DIRTY AIR' : p.drafting ? 'DRAFTING…' : p.boostTime > 0 ? 'DRIFT BOOST' : p.drifting ? 'DRIFTING…' : 'DRAFT TO CHARGE';
   text(ctx, state, x + 316, y + 21, 12, full || p.surging ? '#ffd23f' : '#c9d4e4', 'right');
   ctx.fillStyle = 'rgba(255,255,255,0.14)';
   ctx.fillRect(x + 14, y + 28, 302, 16);
@@ -304,15 +388,16 @@ function drawBanners(ctx, race) {
   if (race.popup && race.time < race.popup.until) {
     const label = race.popup.text;
     const isSurge = label === 'SURGE!';
-    const size = isSurge ? 44 : 22;
+    const isBrakeBoost = label === 'BRAKE BOOST';
+    const size = isSurge ? 44 : isBrakeBoost ? 34 : 22;
     ctx.font = 'bold ' + size + 'px system-ui, sans-serif';
-    const w = ctx.measureText(label).width + (isSurge ? 64 : 40);
-    const h = isSurge ? 62 : 38;
-    const y = isSurge ? 196 : 196;
+    const w = ctx.measureText(label).width + (isSurge ? 64 : 48);
+    const h = isSurge ? 62 : isBrakeBoost ? 52 : 38;
+    const y = 196;
     panel(ctx, FIELD_W / 2 - w / 2, y, w, h, 0.85);
-    ctx.strokeStyle = isSurge ? '#7df9ff' : '#ffd23f'; ctx.lineWidth = isSurge ? 3 : 2;
+    ctx.strokeStyle = isSurge ? '#7df9ff' : isBrakeBoost ? '#37e08b' : '#ffd23f'; ctx.lineWidth = isSurge || isBrakeBoost ? 3 : 2;
     ctx.beginPath(); ctx.roundRect(FIELD_W / 2 - w / 2, y, w, h, 10); ctx.stroke();
-    text(ctx, label, FIELD_W / 2, y + h / 2 + size * 0.36, size, isSurge ? '#7df9ff' : '#ffd23f', 'center');
+    text(ctx, label, FIELD_W / 2, y + h / 2 + size * 0.36, size, isSurge ? '#7df9ff' : isBrakeBoost ? '#37e08b' : '#ffd23f', 'center');
   }
 }
 
@@ -354,7 +439,7 @@ export function drawTitleScreen(ctx, ui, track) {
   screenBg(ctx, track);
   text(ctx, 'SLIPSTREAM SURGE', FIELD_W / 2, 150, 72, '#ffffff', 'center');
   text(ctx, 'Draft a rival. Charge the surge. Spend it and fly.', FIELD_W / 2, 190, 19, '#7df9ff', 'center', false);
-  text(ctx, '8 CARS · 6 TRACKS · TIRE WEAR & PIT REFITS · RAIN RACING · DRIFT CHAINS', FIELD_W / 2, 224, 15, '#ffd23f', 'center');
+  text(ctx, '8 CARS · 6 TRACKS · BRAKE-WINDOW BOOSTS · DIRTY AIR · TIRE WEAR & PIT REFITS · RAIN RACING', FIELD_W / 2, 224, 15, '#ffd23f', 'center');
   const modes = [
     ['grandprix', 'GRAND PRIX', '3 laps vs 7 AI rivals'],
     ['championship', 'CHAMPIONSHIP', '6 rounds · points 10-6-4-3-2-1'],
@@ -364,7 +449,7 @@ export function drawTitleScreen(ctx, ui, track) {
     button(ctx, ui, 'mode:' + id, FIELD_W / 2 - 240, 268 + i * 92, 480, 72, label, ui.selMode === id, sub);
   });
   text(ctx, 'WASD / arrows drive · Space = SURGE · Shift or S = brake-drift · R reset · P pause · M mute · mouse works in menus', FIELD_W / 2, 580, 13, '#8fa3bd', 'center', false);
-  text(ctx, 'Brake early for hairpins — worn tires and rain move the braking point. Pit lane refits fresh rubber.', FIELD_W / 2, 606, 13, '#8fa3bd', 'center', false);
+  text(ctx, 'Brake in the green window for a BRAKE BOOST — brake late and the brakes fade. Draft on straights, beware dirty air in corners.', FIELD_W / 2, 606, 13, '#8fa3bd', 'center', false);
 }
 
 function statBar(ctx, x, y, w, label, frac) {
@@ -441,6 +526,15 @@ export function drawResultsScreen(ctx, ui, race) {
   const results = race.results || race.standings || race.cars;
   const p = race.player;
   text(ctx, 'You finished P' + p.position + ' of ' + race.cars.length + ' · best lap ' + formatLapTime(p.bestLap), FIELD_W / 2, 96, 16, '#ffd23f', 'center');
+  if (race.photoFinish) {
+    const pf = race.photoFinish;
+    ctx.font = 'bold 16px system-ui, sans-serif';
+    const sw = ctx.measureText(pf.text).width + 40;
+    ctx.fillStyle = pf.isPhoto ? 'rgba(90,16,60,0.92)' : 'rgba(10,13,20,0.9)';
+    ctx.beginPath(); ctx.roundRect(FIELD_W / 2 - sw / 2, 108, sw, 32, 9); ctx.fill();
+    ctx.strokeStyle = pf.isPhoto ? '#ff2e88' : '#7df9ff'; ctx.lineWidth = 2; ctx.stroke();
+    text(ctx, pf.text, FIELD_W / 2, 130, 16, pf.isPhoto ? '#ffd7ea' : '#e8eef7', 'center');
+  }
   // Podium blocks for the top three.
   const podium = [results[1], results[0], results[2]];
   const heights = [86, 120, 64];
@@ -530,6 +624,17 @@ export function drawFinishPanel(ctx, race) {
   const rw = 540, cw = 300, gap = 14;
   const rx = FIELD_W / 2 - (rw + gap + cw) / 2;
   const cx = rx + rw + gap;
+  // Photo-finish strip: top-three margins from the real finish times.
+  if (race.photoFinish) {
+    const pf = race.photoFinish;
+    ctx.font = 'bold 17px system-ui, sans-serif';
+    const sw = ctx.measureText(pf.text).width + 44;
+    const sx = FIELD_W / 2 - sw / 2, sy = y - 42;
+    ctx.fillStyle = pf.isPhoto ? 'rgba(90,16,60,0.92)' : 'rgba(10,13,20,0.9)';
+    ctx.beginPath(); ctx.roundRect(sx, sy, sw, 34, 9); ctx.fill();
+    ctx.strokeStyle = pf.isPhoto ? '#ff2e88' : '#7df9ff'; ctx.lineWidth = 2.2; ctx.stroke();
+    text(ctx, pf.text, FIELD_W / 2, sy + 23, 17, pf.isPhoto ? '#ffd7ea' : '#e8eef7', 'center');
+  }
   panel(ctx, rx, y, rw, panelH, 0.9);
   text(ctx, 'RESULTS — ' + race.track.name.toUpperCase(), rx + rw / 2, y + 24, 15, '#ffd23f', 'center');
   text(ctx, 'POS', rx + 14, y + 40, 10, '#9fd8ff');
