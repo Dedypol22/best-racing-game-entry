@@ -2,14 +2,16 @@
 [![rank](https://make.fun/badge/best-racing-game-20261202-2000/Dedypol22/best-racing-game-entry/rank.svg)](https://make.fun/bounty/best-racing-game-20261202-2000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-racing-game-20261202-2000)
 [![reward](https://make.fun/badge/best-racing-game-20261202-2000/Dedypol22/best-racing-game-entry/reward.svg)](https://make.fun/bounty/best-racing-game-20261202-2000?utm_source=github&utm_medium=readme&utm_campaign=best-racing-game-20261202-2000)
 
-# SLIPSTREAM SURGE — 8 cars, 6 tracks, 3 modes
+# SLIPSTREAM SURGE GP — draft-charge boost racing: 8 cars, 6 tracks, tire wear & pit refits, rain racing, drift chains, championship ladder, ghost time trials
 
 A top-down grand-prix racer built around one named mechanic: **SLIPSTREAM SURGE**.
 Tuck into the draft cone behind a rival and the SURGE meter charges; spend a full
-meter for a burst of top speed and acceleration, wind streaks flying. Around that
-core sit a full racing game: eight distinct cars, six circuits, three modes,
-braking zones that reward braking early, drifts that pay a boost, and a field of
-seven AI rivals that stays close all race.
+meter for a burst of top speed and acceleration, wind streaks flying, and the
+position arrow calls the pass: P4 → P3. Around that core sit a full racing game:
+eight distinct cars, six circuits, three modes, braking zones that reward braking
+early, drifts that pay a boost, tire wear that forces pit refits, a rain-soaked
+Harbor Loop, sector splits against your best, and a field of seven AI rivals —
+tagged AGG, DEF, and SMOOTH — that stays close all race.
 
 ## How to run
 
@@ -49,14 +51,26 @@ canvas shapes; the engine sound is a WebAudio oscillator whose pitch follows spe
   understeers wide, so braking early genuinely wins time.
 - **Surfaces** — grass and gravel cap top speed hard (the Dune Pickup suffers
   less); barriers scrape with sparks, a speed cut and a screen shake.
-- **Sector gates** — a lap counts only after passing all four sector gates in
-  order, so the checkered line means something; sector splits show in the HUD.
+- **Tire wear + pit refits** — drifting, off-track running and scrapes wear the
+  tires (HUD percentage, grip bar, four tire dots); worn rubber lowers the grip
+  cap so braking points move. Every circuit has a pit lane beside the start
+  straight with marked boxes and a PIT sign: slow in the box and a refit
+  restores fresh tires. AI rivals pit on their own when their tires are gone.
+- **Rain racing** — the Harbor Loop runs wet: rain streaks, tire spray, a
+  shining road, and lower grip for everyone, so the same corner brakes
+  earlier and drifts break loose sooner. The HUD carries a RAIN badge.
+- **Sector splits** — a lap counts only after passing S1, S2, S3 and the
+  finish gate in order, so the checkered line means something; each gate
+  pops your split against your best sector (green faster, red slower), and
+  the gates stand on the road as pylons with S1/S2/S3 boards.
 - **Start lights** — five reds, a random hold, then green. Jump the lights and
   your car is held 1.6 s while the field leaves.
 - **AI field** — seven rivals follow racing lines with per-driver offsets,
   brake by corner curvature, step aside to overtake, drift hairpins, spend
-  their own surge on straights, and rubber-band mildly (capped ±6%) so the
-  pack stays close.
+  their own surge on straights, pit for fresh tires, and rubber-band mildly
+  (capped ±6%) so the pack stays close. The position tower tags each rival
+  AGG (lunges), DEF (guards the inside) or SMOOTH (clean and quick), and a
+  P4 → P3 arrow pops the moment your pass lands.
 - **Championship points** — six rounds, one per track, points 10-6-4-3-2-1,
   with a standings table between rounds.
 - **Ghost time trial** — solo laps against a replay of your best lap, with
@@ -74,10 +88,11 @@ acceleration, grip and drift factor; pick yours, the AI races the other seven.
 
 ## Tracks (6)
 
-Harbor Loop, Sakura Switchbacks, Dune Spiral, Canyon Hairpins, Neon
-Figure-Eight (a true crossover), Summit Climb — each with kerbs, a start
-gantry with checkered line and start lights, braking boards, and themed
-scenery, all readable at a glance in the minimap.
+Harbor Loop (rain-soaked, low grip), Sakura Switchbacks, Dune Spiral,
+Canyon Hairpins, Neon Figure-Eight (a true crossover), Summit Climb —
+each with kerbs, a start gantry with checkered line and start lights,
+upright braking boards, sector-gate pylons, a pit lane with refit boxes,
+and themed scenery, all readable at a glance in the minimap.
 
 ## Modes (3)
 
@@ -96,7 +111,10 @@ Grand Prix (3 laps vs 7 AI), Championship (6 rounds, points), Time Trial
 | `game/src/tracks.js` | Six circuits: centerlines, kerbs, braking boards, scenery |
 | `game/src/cars.js` | Eight cars: stats and drawn silhouettes |
 | `game/src/physics.js` | `stepCarPhysics`, `computeSlipstream`, drift, scrapes |
-| `game/src/ai.js` | Rival drivers: racing lines, corner braking, rubber-banding |
+| `game/src/tires.js` | Tire wear, grip loss, pit-lane refits |
+| `game/src/weather.js` | Rain: grip/brake factors, streaks, spray |
+| `game/src/sectors.js` | S1/S2/S3 splits against your best sector |
+| `game/src/ai.js` | Rival drivers: racing lines, corner braking, pit stops, rubber-banding |
 | `game/src/race.js` | Race state machine: lights, laps, sectors, points, ghost |
 | `game/src/render.js` | World drawing: road, gantry, cars, particles, camera |
 | `game/src/hud.js` | HUD panels, minimap, menus, results, standings |

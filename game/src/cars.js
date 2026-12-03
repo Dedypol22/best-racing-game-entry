@@ -25,26 +25,45 @@ function rr(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function wheels(ctx, len, wid, steer) {
-  ctx.fillStyle = '#14161a';
-  const wx = len * 0.32, wy = wid * 0.52;
+function wheels(ctx, len, wid, steer, exposed) {
+  const wx = len * 0.33, wy = wid * (exposed ? 0.58 : 0.53);
   for (const [sx, sy, st] of [[1, -1, steer], [1, 1, steer], [-1, -1, 0], [-1, 1, 0]]) {
     ctx.save();
     ctx.translate(sx * wx, sy * wy);
     ctx.rotate(st * 0.5);
-    rr(ctx, -5.5, -3.2, 11, 6.4, 2.4); ctx.fill();
+    ctx.fillStyle = '#101216';
+    rr(ctx, -7, -4, 14, 8, 3); ctx.fill();
+    ctx.fillStyle = '#c8ccd4'; // hub so the wheel reads at screenshot size
+    ctx.beginPath(); ctx.arc(0, 0, 2.2, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
   }
+}
+
+function rearWing(ctx, len, wid, color, big) {
+  const w = wid * (big ? 1.18 : 1.02);
+  ctx.fillStyle = color;
+  ctx.fillRect(-len * 0.58, -w / 2, len * 0.1, w); // wing plane
+  ctx.fillStyle = 'rgba(10,10,14,0.65)';
+  ctx.fillRect(-len * 0.58, -w / 2, len * 0.1, 2.4); // endplates
+  ctx.fillRect(-len * 0.58, w / 2 - 2.4, len * 0.1, 2.4);
+  ctx.fillRect(-len * 0.5, -1.4, len * 0.1, 2.8); // mount
+}
+
+function glassCabin(ctx, x, w, h) {
+  ctx.fillStyle = '#16283f';
+  rr(ctx, x, -h / 2, w, h, 5); ctx.fill();
+  ctx.fillStyle = 'rgba(170,220,255,0.55)';
+  rr(ctx, x + w * 0.55, -h / 2 + 2, w * 0.32, h - 4, 3); ctx.fill(); // windscreen shine
 }
 
 // Draws one car centered at the origin, nose pointing +x. Caller translates
 // and rotates. `steer` (-1..1) turns the front wheels; `braking` lights the
 // tail lamps so braking reads in a still frame.
 export function drawCarShape(ctx, def, steer, braking) {
-  const L = 38, W = 20;
-  ctx.fillStyle = 'rgba(0,0,0,0.32)';
-  ctx.beginPath(); ctx.ellipse(1.5, 2.5, L * 0.52, W * 0.56, 0, 0, Math.PI * 2); ctx.fill();
-  wheels(ctx, L, W, steer || 0);
+  const L = 47, W = 24;
+  ctx.fillStyle = 'rgba(0,0,0,0.34)';
+  ctx.beginPath(); ctx.ellipse(2, 3, L * 0.54, W * 0.58, 0, 0, Math.PI * 2); ctx.fill();
+  wheels(ctx, L, W, steer || 0, def.silhouette === 'kart');
   ctx.fillStyle = def.color;
   ctx.strokeStyle = 'rgba(10,10,14,0.55)';
   ctx.lineWidth = 1.4;
@@ -75,35 +94,58 @@ export function drawCarShape(ctx, def, steer, braking) {
     ctx.lineTo(L * 0.3, W * 0.42); ctx.closePath();
   }
   ctx.fill(); ctx.stroke();
-  // Cabin / details per silhouette.
+  // Cabin / details per silhouette — each car must read as a different
+  // machine at contact-sheet size: wing, cabin, and nose all differ.
   ctx.fillStyle = def.trim;
   if (s === 'wedge') {
-    ctx.beginPath(); ctx.moveTo(L * 0.16, 0); ctx.lineTo(-L * 0.12, -W * 0.2); ctx.lineTo(-L * 0.3, 0); ctx.lineTo(-L * 0.12, W * 0.2); ctx.closePath(); ctx.fill();
-    ctx.fillRect(-L * 0.56, -W * 0.52, L * 0.09, W * 1.04); // rear wing
+    ctx.beginPath(); ctx.moveTo(L * 0.18, 0); ctx.lineTo(-L * 0.1, -W * 0.2); ctx.lineTo(-L * 0.3, 0); ctx.lineTo(-L * 0.1, W * 0.2); ctx.closePath(); ctx.fill();
+    ctx.fillRect(-L * 0.34, -1.3, L * 0.3, 2.6); // shark fin
+    rearWing(ctx, L, W, def.trim, true);
+    ctx.fillRect(L * 0.44, -W * 0.3, L * 0.1, W * 0.6); // front wing
   } else if (s === 'prototype') {
-    ctx.beginPath(); ctx.ellipse(-L * 0.05, 0, L * 0.2, W * 0.24, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillRect(-L * 0.4, -1.6, L * 0.34, 3.2); // dorsal fin
-    ctx.fillRect(-L * 0.56, -W * 0.5, L * 0.08, W);
+    glassCabin(ctx, -L * 0.22, L * 0.34, W * 0.46);
+    ctx.fillStyle = def.trim;
+    ctx.fillRect(-L * 0.44, -1.6, L * 0.24, 3.2); // dorsal fin
+    rearWing(ctx, L, W, def.trim, true);
+    ctx.fillRect(L * 0.4, -W * 0.42, L * 0.12, W * 0.84); // splitter
   } else if (s === 'pickup') {
-    rr(ctx, L * 0.08, -W * 0.36, L * 0.26, W * 0.72, 3); ctx.fill();
-    ctx.fillStyle = 'rgba(0,0,0,0.35)'; rr(ctx, -L * 0.46, -W * 0.36, L * 0.44, W * 0.72, 3); ctx.fill();
-  } else if (s === 'roadster') {
-    ctx.beginPath(); ctx.ellipse(-L * 0.08, 0, L * 0.16, W * 0.3, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#20242c'; ctx.beginPath(); ctx.arc(-L * 0.08, 0, 4.6, 0, Math.PI * 2); ctx.fill(); // driver helmet
-  } else if (s === 'kart') {
-    ctx.fillStyle = '#20242c'; ctx.beginPath(); ctx.arc(-L * 0.12, 0, 5.2, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = def.trim; rr(ctx, -L * 0.3, -W * 0.2, L * 0.14, W * 0.4, 2); ctx.fill();
-  } else if (s === 'classic') {
-    ctx.beginPath(); ctx.ellipse(-L * 0.16, 0, L * 0.17, W * 0.3, 0, 0, Math.PI * 2); ctx.fill();
+    glassCabin(ctx, L * 0.06, L * 0.26, W * 0.68);
+    ctx.fillStyle = 'rgba(0,0,0,0.4)'; rr(ctx, -L * 0.46, -W * 0.36, L * 0.44, W * 0.72, 3); ctx.fill();
     ctx.strokeStyle = def.trim; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(L * 0.46, 0); ctx.lineTo(L * 0.05, 0); ctx.stroke(); // bonnet stripe
-  } else { // coupe + hatch cabin
-    rr(ctx, -L * 0.24, -W * 0.3, L * 0.4, W * 0.6, 5); ctx.fill();
-    if (s === 'hatch') { ctx.fillStyle = def.color; ctx.fillRect(-L * 0.52, -W * 0.34, L * 0.07, W * 0.68); }
+    ctx.strokeRect(-L * 0.46, -W * 0.36, L * 0.44, W * 0.72); // bed rails
+  } else if (s === 'roadster') {
+    ctx.fillStyle = '#20242c';
+    ctx.beginPath(); ctx.ellipse(-L * 0.06, 0, L * 0.15, W * 0.3, 0, 0, Math.PI * 2); ctx.fill(); // open cockpit
+    ctx.fillStyle = '#f5f5f5'; ctx.beginPath(); ctx.arc(-L * 0.06, 0, 4.8, 0, Math.PI * 2); ctx.fill(); // helmet
+    ctx.strokeStyle = def.trim; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.moveTo(-L * 0.2, -W * 0.28); ctx.lineTo(-L * 0.2, W * 0.28); ctx.stroke(); // roll bar
+    rearWing(ctx, L, W, def.trim, false);
+  } else if (s === 'kart') {
+    ctx.fillStyle = '#20242c'; ctx.beginPath(); ctx.arc(-L * 0.1, 0, 5.6, 0, Math.PI * 2); ctx.fill(); // driver
+    ctx.fillStyle = '#f5f5f5'; ctx.beginPath(); ctx.arc(-L * 0.1, 0, 3.4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = def.trim; rr(ctx, -L * 0.32, -W * 0.22, L * 0.14, W * 0.44, 2); ctx.fill(); // seat back
+    ctx.fillRect(L * 0.3, -W * 0.34, L * 0.12, W * 0.68); // nose cone
+  } else if (s === 'classic') {
+    glassCabin(ctx, -L * 0.3, L * 0.3, W * 0.56);
+    ctx.strokeStyle = def.trim; ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.moveTo(L * 0.48, 0); ctx.lineTo(L * 0.04, 0); ctx.stroke(); // bonnet stripe
+    ctx.fillStyle = def.trim;
+    ctx.fillRect(-L * 0.54, -W * 0.3, L * 0.06, W * 0.6); // ducktail
+  } else if (s === 'hatch') {
+    glassCabin(ctx, -L * 0.26, L * 0.36, W * 0.6);
+    rearWing(ctx, L, W, def.trim, false); // roof spoiler
+    ctx.fillStyle = def.trim;
+    ctx.fillRect(L * 0.2, -W * 0.44, L * 0.2, 3); // side skirt flash
+    ctx.fillRect(L * 0.2, W * 0.44 - 3, L * 0.2, 3);
+  } else { // coupe
+    glassCabin(ctx, -L * 0.24, L * 0.4, W * 0.6);
+    ctx.strokeStyle = def.trim; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.moveTo(L * 0.44, 0); ctx.lineTo(-L * 0.4, 0); ctx.stroke(); // racing stripe
+    rearWing(ctx, L, W, def.trim, false);
   }
   // Number roundel + tail lamps.
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  ctx.beginPath(); ctx.arc(L * 0.08, 0, 4.4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
+  ctx.beginPath(); ctx.arc(L * 0.14, 0, 5, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = braking ? '#ff2e2e' : '#7a1f1f';
   ctx.fillRect(-L * 0.52, -W * 0.36, 2.6, 4.4);
   ctx.fillRect(-L * 0.52, W * 0.36 - 4.4, 2.6, 4.4);

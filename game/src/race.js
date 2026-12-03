@@ -3,12 +3,14 @@
 // something (a lap counts only after every gate in order), live positions
 // and gaps, lap/sector times, finish order, championship points, and the
 // time-trial ghost. Physics moves cars; this file decides what it means.
-import { STEP, LIGHT_INTERVAL, FALSE_START_HOLD, CHAMP_POINTS, SECTOR_COUNT } from './config.js';
+import { STEP, LIGHT_INTERVAL, FALSE_START_HOLD, CHAMP_POINTS, SECTOR_COUNT, TOAST_DRAFT_HINT, TOAST_BRAKE_HINT, TOAST_PIT_HINT } from './config.js';
 import { makeRng, rngRange, shuffleSeeded, clamp } from './random.js';
 import { gridSlot, sectorGateS, nearestOnTrack } from './tracks.js';
 import { CARS, DRIVER_NAMES } from './cars.js';
 import { makeCarState, stepCarPhysics, resolveCarCollisions } from './physics.js';
 import { aiInput } from './ai.js';
+import { createWeather, sprayIntensity } from './weather.js';
+import { recordSectorSplit } from './sectors.js';
 
 export function createChampionship() {
   const standings = {};
@@ -35,6 +37,8 @@ export function createRace(opts) {
     banner: null, popup: null, finishDelay: 0,
     ghost: { recording: [], best: null, bestTime: null, lapT: 0 },
     results: null, champ: opts.champ || null, shake: 0,
+    weather: createWeather(track),
+    toast: null, toastStage: 0, posChange: null, pitHintShown: false,
   };
   const playerDef = CARS[playerCarIdx];
   const aiDefs = shuffleSeeded(rng, CARS.filter((c) => c.id !== playerDef.id));
@@ -57,6 +61,9 @@ export function createRace(opts) {
     car.skill = entry.isPlayer ? 1 : rngRange(rng, 0.93, 1.015);
     car.lineOffset = entry.isPlayer ? 0 : rngRange(rng, -16, 16);
     car.aggression = entry.isPlayer ? 0.5 : rngRange(rng, 0.25, 0.95);
+    // Rival style tags shown in the position tower: AGG lunges, DEF
+    // guards the inside, SMOOTH is quick and clean.
+    car.styleTag = entry.isPlayer ? 'YOU' : car.aggression > 0.68 ? 'AGG' : car.aggression < 0.42 ? 'DEF' : 'SMOOTH';
     car.launchDelay = entry.isPlayer ? 0 : rngRange(rng, 0.04, 0.34);
     car.gridSlot = slot;
     race.cars.push(car);
@@ -96,11 +103,25 @@ export function updateRace(race, playerInput, dt) {
         setPopup(race, 'FALSE START — HELD ' + FALSE_START_HOLD.toFixed(1) + 's', 2.2);
       }
       for (const car of race.cars) { car.lapStart = 0; car.holdTime = Math.max(car.holdTime, car.launchDelay || 0); }
+      race.toast = { text: TOAST_DRAFT_HINT, until: 6.5 };
+      race.toastStage = 1;
     }
     return;
   }
 
   race.time += dt;
+  // Opening-hook toasts: draft hint at the start, braking hint as the
+  // first hairpin approaches, pit hint once the tires first look worn.
+  if (race.toastStage === 1 && race.time > 6.5) {
+    race.toast = { text: TOAST_BRAKE_HINT, until: race.time + 5 };
+    race.toastStage = 2;
+  } else if (race.toastStage === 2 && race.time > 12) {
+    race.toastStage = 3;
+  }
+  if (!race.pitHintShown && race.player.tires.wear > 0.55) {
+    race.pitHintShown = true;
+    race.toast = { text: TOAST_PIT_HINT, until: race.time + 5 };
+  }
   for (const car of race.cars) {
     const input = car.isPlayer ? playerInput : aiInput(car, race);
     stepCarPhysics(car, input, race, dt);
@@ -132,16 +153,20 @@ function handleCarEvents(race, car, spawnAmbient) {
       spawnSparks(race, ev.x, ev.y, car.angle);
       if (car.isPlayer) race.shake = Math.max(race.shake, 0.16);
     } else if (ev.type === 'surgeStart' && car.isPlayer) {
-      setPopup(race, 'SURGE!', 1.2);
+      setPopup(race, 'SURGE!', 1.6);
       race.audioCues.push({ type: 'surge' });
     } else if (ev.type === 'driftBoost' && car.isPlayer) {
-      setPopup(race, 'DRIFT BOOST', 1.2);
+      setPopup(race, 'DRIFT BOOST', 1.4);
+      race.audioCues.push({ type: 'boost' });
+    } else if (ev.type === 'pitRefitDone' && car.isPlayer) {
+      setPopup(race, 'FRESH TIRES — GO!', 1.8);
       race.audioCues.push({ type: 'boost' });
     }
   }
   if (spawnAmbient !== false) {
     if (car.smoking) spawnSmoke(race, car);
     if (car.surging) spawnSurgeStreaks(race, car);
+    if (sprayIntensity(car, race) > 0.15 && race.stepCount % 2 === 0) spawnSpray(race, car);
   }
 }
 
@@ -161,6 +186,7 @@ function trackProgress(race, car) {
     const sectorTime = race.time - (car.sectorStart || 0);
     car.sectorTimes[car.nextGate - 1] = sectorTime;
     car.sectorStart = race.time;
+    if (car.isPlayer) recordSectorSplit(car, car.nextGate, sectorTime, race.time);
     if (car.nextGate >= SECTOR_COUNT) {
       const lapTime = race.time - car.lapStart;
       car.lastLap = lapTime;
@@ -205,6 +231,12 @@ function updatePositions(race) {
     car.gapBehind = behind ? Math.abs(car.totalProgress - behind.totalProgress) / 175 : null;
   });
   race.standings = sorted;
+  // Position-change callout for the player: P4 → P3 the moment a pass lands.
+  const p = race.player;
+  if (race.phase === 'racing' && p.prevPosition && p.position < p.prevPosition) {
+    race.posChange = { from: p.prevPosition, to: p.position, until: race.time + 2.4 };
+  }
+  p.prevPosition = p.position;
 }
 
 export function finishRace(race) {
@@ -280,6 +312,16 @@ function spawnSparks(race, x, y, angle) {
     const sp = 90 + race.rng() * 180;
     race.particles.push({ kind: 'spark', x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0, maxLife: 0.32, size: 2 });
   }
+}
+function spawnSpray(race, car) {
+  const fx = Math.cos(car.angle), fy = Math.sin(car.angle);
+  const nx = -fy, ny = fx;
+  const side = race.rng() > 0.5 ? 1 : -1;
+  race.particles.push({
+    kind: 'spray', x: car.x - fx * 16 + nx * side * 8, y: car.y - fy * 16 + ny * side * 8,
+    vx: -fx * 70 + (race.rng() - 0.5) * 40, vy: -fy * 70 + (race.rng() - 0.5) * 40,
+    life: 0, maxLife: 0.5, size: 6 + race.rng() * 7,
+  });
 }
 function spawnSurgeStreaks(race, car) {
   const fx = Math.cos(car.angle), fy = Math.sin(car.angle);

@@ -12,6 +12,8 @@ import {
 } from './config.js';
 import { clamp, wrapAngle } from './random.js';
 import { nearestOnTrack, pointAtS } from './tracks.js';
+import { createTireState, tireGripFactor, updateTireWear, updatePitRefit } from './tires.js';
+import { createSectorTracker } from './sectors.js';
 
 const LAT_ACCEL_CAP = 310;   // lateral grip limit: demand past this = understeer
 const BRAKE_DECEL = 185;
@@ -29,6 +31,8 @@ export function makeCarState(def, driverName, isPlayer) {
     lap: 1, nextGate: 1, progress: 0, totalProgress: 0, position: 8,
     lapStart: 0, lastLap: null, bestLap: null, sectorTimes: [], finished: false,
     finishTime: null, holdTime: 0, events: [], skill: 1, lineOffset: 0, aggression: 0.5,
+    tires: createTireState(), sectors: createSectorTracker(), styleTag: 'SMOOTH',
+    prevPosition: 8,
   };
 }
 
@@ -108,20 +112,23 @@ export function stepCarPhysics(car, input, race, dt) {
     }
   }
 
+  // Effective grip: car setup × tire wear × weather. Worn tires and a
+  // wet road both lower the cap, so braking points genuinely move.
+  const gripEff = def.grip * tireGripFactor(car) * (race.weather ? race.weather.gripMult : 1);
   const speedFrac = clamp(Math.abs(car.vf) / def.topSpeed, 0, 1);
-  let turnRate = input.steer * 2.35 * def.grip * clamp(Math.abs(car.vf) / 55, 0, 1) * (1 - 0.32 * speedFrac);
+  let turnRate = input.steer * 2.35 * gripEff * clamp(Math.abs(car.vf) / 55, 0, 1) * (1 - 0.32 * speedFrac);
   if (car.drifting) turnRate *= DRIFT_TURN_MULT * def.driftFactor;
   if (car.vf < 0) turnRate = -turnRate;
   // Understeer: lateral demand beyond the grip cap is simply not delivered,
   // so the car runs wide — brake earlier, turn sharper.
   const demand = Math.abs(car.vf * turnRate);
-  const cap = LAT_ACCEL_CAP * def.grip * (car.drifting ? 2.2 : 1);
+  const cap = LAT_ACCEL_CAP * gripEff * (car.drifting ? 2.2 : 1);
   if (demand > cap) turnRate *= cap / demand;
   car.angle = wrapAngle(car.angle + turnRate * dt);
   car.steerVis = input.steer;
 
   // Grip bleeds off lateral velocity (much less while drifting).
-  const gripRate = 9.5 * def.grip * (car.drifting ? DRIFT_GRIP_MULT / def.driftFactor : 1);
+  const gripRate = 9.5 * gripEff * (car.drifting ? DRIFT_GRIP_MULT / def.driftFactor : 1);
   car.vl *= Math.exp(-gripRate * dt);
 
   // --- engine, brakes, surfaces --------------------------------------------
@@ -138,7 +145,7 @@ export function stepCarPhysics(car, input, race, dt) {
     car.vf += accel * clamp(1 - car.vf / topEff, 0, 1) * dt + accel * 0.12 * dt;
   }
   if (input.brake && !car.drifting) {
-    car.vf -= BRAKE_DECEL * dt;
+    car.vf -= BRAKE_DECEL * (race.weather ? race.weather.brakeMult : 1) * dt;
     if (car.vf < -REVERSE_TOP) car.vf = -REVERSE_TOP;
   }
   if (car.drifting) car.vf -= 16 * dt; // sliding scrubs speed
@@ -157,7 +164,15 @@ export function stepCarPhysics(car, input, race, dt) {
 
   // --- barrier scrape --------------------------------------------------------
   car.near = nearestOnTrack(track, car.x, car.y, car.near.idx);
-  const limit = track.width / 2 + WALL_MARGIN;
+  let limit = track.width / 2 + WALL_MARGIN;
+  // The pit lane sits outside the barrier line on its side of the start
+  // straight, so the wall opens there: entry, boxes, and exit.
+  if (track.pitLane) {
+    const sRel = car.near.s > track.length - 400 ? car.near.s - track.length : car.near.s;
+    if (Math.sign(car.near.lat) === track.pitLane.side && sRel >= track.pitLane.fromS - 30 && sRel <= track.pitLane.toS + 30) {
+      limit = track.pitLane.lat + 24;
+    }
+  }
   if (Math.abs(car.near.lat) > limit) {
     const p = pointAtS(track, car.near.s);
     const side = Math.sign(car.near.lat);
@@ -175,6 +190,10 @@ export function stepCarPhysics(car, input, race, dt) {
     car.near = nearestOnTrack(track, car.x, car.y, car.near.idx);
   }
   car.offTrack = Math.abs(car.near.lat) > track.width / 2;
+  // The pit strip is paved: running through it is not "off track".
+  updatePitRefit(car, track, dt);
+  if (car.tires.inPitLane) car.offTrack = false;
+  updateTireWear(car, dt);
 }
 
 // Simple circle push-apart so cars trade paint instead of ghosting through.

@@ -3,39 +3,43 @@
 // and curvature, plus kerbs, braking-marker boards and themed scenery.
 // Helpers answer the questions physics/AI/render ask every step:
 // where is a car relative to the road, and what does the road do ahead?
+// Waypoint lists start on a straight (s = 0 is the start line): the grid
+// behind the line and the pit lane beside it both live on that straight,
+// so a launch that simply holds the throttle runs down the main road
+// instead of overshooting a corner apex into the pit wall.
 import { makeRng, rngRange, rngInt, clamp, wrapAngle } from './random.js';
 import { SECTOR_COUNT } from './config.js';
 
 export const TRACK_DEFS = [
   {
-    id: 'harbor', name: 'Harbor Loop', sub: 'Sweeping seaside oval with a kink at the lighthouse',
+    id: 'harbor', name: 'Harbor Loop', sub: 'Rain-soaked seaside oval — low grip, big spray', weather: 'rain',
     width: 124, theme: { ground: '#3d8b5f', ground2: '#357a52', road: '#3a3f47', edge: '#e8e8e8', kerbA: '#d93b3b', kerbB: '#f4f4f4', scenery: 'harbor', accent: '#ffd23f' },
-    waypoints: [[0, 0], [650, 0], [1050, 60], [1300, 300], [1280, 620], [1000, 860], [600, 920], [220, 840], [60, 560], [120, 300], [60, 120]],
+    waypoints: [[650, 0], [1050, 60], [1300, 300], [1280, 620], [1000, 860], [600, 920], [220, 840], [60, 560], [120, 300], [60, 120], [0, 0]],
   },
   {
     id: 'sakura', name: 'Sakura Switchbacks', sub: 'Flowing S-curves under the blossom trees',
     width: 116, theme: { ground: '#6fae57', ground2: '#639c4d', road: '#3c4048', edge: '#f2e9e4', kerbA: '#e2547a', kerbB: '#fdf3f6', scenery: 'sakura', accent: '#ffb7cd' },
-    waypoints: [[0, 0], [550, 0], [850, 120], [900, 360], [640, 520], [380, 430], [300, 650], [420, 880], [750, 950], [1050, 860], [1150, 600], [1000, 320], [1080, 80], [700, -140], [300, -120]],
+    waypoints: [[550, 0], [850, 120], [900, 360], [640, 520], [380, 430], [300, 650], [420, 880], [750, 950], [1050, 860], [1150, 600], [1000, 320], [1080, 80], [700, -140], [300, -120], [0, 0]],
   },
   {
     id: 'dune', name: 'Dune Spiral', sub: 'A tightening spiral carved into hot sand',
     width: 118, theme: { ground: '#d9b26a', ground2: '#cda55c', road: '#4a4238', edge: '#f7ead0', kerbA: '#c7512f', kerbB: '#f7ead0', scenery: 'dune', accent: '#ff8c42' },
-    waypoints: [[0, 0], [700, 0], [1080, 220], [1080, 600], [760, 880], [320, 860], [80, 560], [200, 300], [480, 240], [700, 330], [640, 540], [380, 560], [220, 420], [260, 180]],
+    waypoints: [[700, 0], [1080, 220], [1080, 600], [760, 880], [320, 860], [80, 560], [200, 300], [480, 240], [700, 330], [640, 540], [380, 560], [220, 420], [260, 180], [0, 0]],
   },
   {
     id: 'canyon', name: 'Canyon Hairpins', sub: 'Three brutal hairpins between red rock walls',
     width: 112, theme: { ground: '#a05a2c', ground2: '#8f4f24', road: '#413a33', edge: '#f3e2c7', kerbA: '#d93b3b', kerbB: '#f7f3ea', scenery: 'canyon', accent: '#ffb347' },
-    waypoints: [[0, 0], [500, 0], [760, 140], [700, 330], [420, 300], [300, 480], [430, 660], [720, 600], [860, 760], [700, 940], [300, 960], [80, 760], [140, 480], [60, 240]],
+    waypoints: [[500, 0], [760, 140], [700, 330], [420, 300], [300, 480], [430, 660], [720, 600], [860, 760], [700, 940], [300, 960], [80, 760], [140, 480], [60, 240], [0, 0]],
   },
   {
     id: 'neon', name: 'Neon Figure-Eight', sub: 'A glowing crossover loop through the night district',
     width: 118, theme: { ground: '#171b28', ground2: '#12151f', road: '#262b3a', edge: '#7df9ff', kerbA: '#ff2e88', kerbB: '#22d3ee', scenery: 'neon', accent: '#7df9ff' },
-    waypoints: [[760, 655], [920, 630], [1060, 500], [1090, 330], [970, 160], [800, 105], [630, 165], [550, 380], [440, 170], [270, 105], [95, 200], [15, 380], [95, 560], [270, 655], [440, 600], [550, 380]],
+    waypoints: [[440, 600], [550, 380], [760, 655], [920, 630], [1060, 500], [1090, 330], [970, 160], [800, 105], [630, 165], [550, 380], [440, 170], [270, 105], [95, 200], [15, 380], [95, 560], [270, 655]],
   },
   {
     id: 'summit', name: 'Summit Climb', sub: 'Long valley straights, then a tight climb to the top',
     width: 120, theme: { ground: '#5b7a52', ground2: '#4f6c47', road: '#3a3f47', edge: '#eef3ee', kerbA: '#d93b3b', kerbB: '#f4f4f4', scenery: 'summit', accent: '#cfe8ff' },
-    waypoints: [[0, 0], [820, 0], [1160, 140], [1170, 430], [880, 540], [940, 800], [600, 940], [240, 880], [70, 620], [150, 360], [70, 130]],
+    waypoints: [[820, 0], [1160, 140], [1170, 430], [880, 540], [940, 800], [600, 940], [240, 880], [70, 620], [150, 360], [70, 130], [0, 0]],
   },
 ];
 
@@ -80,12 +84,14 @@ export function buildTrack(def, seed) {
   }
   const track = {
     id: def.id, name: def.name, sub: def.sub, width: def.width, theme: def.theme,
+    weather: def.weather || 'dry',
     samples, length, bounds: { minX, minY, maxX, maxY },
     startAngle: Math.atan2(samples[0].ty, samples[0].tx),
-    brakingBoards: [], scenery: [], kerbRuns: [],
+    brakingBoards: [], scenery: [], kerbRuns: [], pitLane: null,
   };
   computeBrakingBoards(track);
   computeKerbRuns(track);
+  computePitLane(track);
   placeScenery(track, seed);
   return track;
 }
@@ -98,18 +104,35 @@ function computeBrakingBoards(track) {
   for (let i = 0; i < m; i++) {
     if (Math.abs(sm[i].curv) < 0.0042) continue;
     const s = sm[i].s;
-    if (seen.some((v) => Math.abs(v - s) < 260)) continue;
+    // Circular distance: a corner straddling s=0 must not earn two
+    // overlapping board pairs, one on each side of the wrap.
+    const circ = (a, b) => { const d = Math.abs(a - b); return Math.min(d, track.length - d); };
+    if (seen.some((v) => circ(v, s) < 260)) continue;
     seen.push(s);
     const side = sm[i].curv > 0 ? -1 : 1; // outside of the turn
     for (const back of [170, 95]) {
       const p = pointAtS(track, s - back);
       track.brakingBoards.push({
-        x: p.x + p.nx * side * (track.width / 2 + 22),
-        y: p.y + p.ny * side * (track.width / 2 + 22),
-        angle: Math.atan2(p.ty, p.tx), label: back > 120 ? '150' : '75', s: s - back,
+        x: p.x + p.nx * side * (track.width / 2 + 26),
+        y: p.y + p.ny * side * (track.width / 2 + 26),
+        angle: Math.atan2(p.ty, p.tx), side, label: back > 120 ? '150' : '75', s: s - back,
       });
     }
   }
+}
+
+function computePitLane(track) {
+  // Pit lane parallel to the start straight, on the outside of the first
+  // corner so it never crosses the racing line. s is relative to the
+  // start line: negative approaching it. Pit boxes sit by the gantry.
+  const ahead = pointAtS(track, 260);
+  const side = ahead.curv > 0 ? -1 : 1;
+  track.pitLane = {
+    side,
+    lat: track.width / 2 + 36,
+    fromS: -320, toS: 90,
+    boxFromS: -70, boxToS: 40,
+  };
 }
 
 function computeKerbRuns(track) {
@@ -211,10 +234,61 @@ export function sectorGateS(track, gate) {
 }
 
 export function gridSlot(track, slot) {
-  // Two-wide grid behind the start line, pole on the racing side.
-  const row = Math.floor(slot / 2), col = slot % 2;
-  const back = 46 + row * 52;
-  const lat = (col === 0 ? -1 : 1) * track.width * 0.22;
+  // Two rows of four behind the start line on the start straight.
+  // Column spacing 34 and a 120-unit row gap clear the 30-unit
+  // car-collision radius with room to read each machine; a 5-unit
+  // stagger per column keeps the tower gaps honest.
+  // Each car faces a racing-line point well past the line, not the
+  // local tangent at its slot: the straight bends gently into turn
+  // one, and a tangent launch drifts across the road edge into the
+  // pit strip or the outside wall within seconds. Aiming at the
+  // road ahead (keeping a third of the slot's lateral offset, so
+  // the columns converge without crossing) makes even a
+  // throttle-only launch track the main road down the straight.
+  // The aim distance is chosen per slot: candidate headings are
+  // ray-cast 620 units out (a full-throttle launch's first four
+  // seconds) and the cleanest wins — wall contact and pit-strip
+  // entry are penalised heavily, running wide mildly, and a small
+  // term prefers headings near the slot tangent so the formation
+  // stays parallel where the road allows it.
+  const row = Math.floor(slot / 4), col = slot % 4;
+  const back = 95 + row * 120 + col * 5;
+  const lat = (col - 1.5) * 34;
   const p = pointAtS(track, -back);
-  return { x: p.x + p.nx * lat, y: p.y + p.ny * lat, angle: Math.atan2(p.ty, p.tx), s: track.length - back };
+  const x = p.x + p.nx * lat;
+  const y = p.y + p.ny * lat;
+  const slotTangent = Math.atan2(p.ty, p.tx);
+  let bestAngle = slotTangent, bestScore = Infinity;
+  for (const aimDist of [260, 320, 380, 440, 500, 560, 620, 680, 740]) {
+    const aim = pointAtS(track, -back + aimDist);
+    const angle = Math.atan2(aim.y + aim.ny * lat * 0.3 - y, aim.x + aim.nx * lat * 0.3 - x);
+    let score = Math.abs(wrapAngle(angle - slotTangent)) * 6;
+    let hint = p.idx;
+    for (let d = 20; d <= 620; d += 20) {
+      const n = nearestOnTrack(track, x + Math.cos(angle) * d, y + Math.sin(angle) * d, hint);
+      hint = n.idx;
+      const sRel = n.s > track.length - 400 ? n.s - track.length : n.s;
+      const pit = track.pitLane;
+      let limit = track.width / 2 + 26;
+      if (pit && Math.sign(n.lat) === pit.side && sRel >= pit.fromS - 30 && sRel <= pit.toS + 30) limit = pit.lat + 24;
+      const aLat = Math.abs(n.lat);
+      if (aLat > limit) {
+        // A wall hit ends the launch: the car grinds along the
+        // barrier instead of continuing through it, so score the
+        // remaining distance as lost and stop casting this ray.
+        score += 600 + (620 - d) * 3 + (aLat - limit) * 4;
+        break;
+      }
+      if (aLat > limit - 12) score += (aLat - (limit - 12)) * 2;
+      else if (aLat > track.width / 2) score += (aLat - track.width / 2) * 1.5;
+      if (pit && sRel >= pit.fromS && sRel <= pit.toS && Math.sign(n.lat) === pit.side && Math.abs(aLat - pit.lat) < 30) score += 250;
+    }
+    if (score < bestScore) { bestScore = score; bestAngle = angle; }
+  }
+  return {
+    x,
+    y,
+    angle: bestAngle,
+    s: track.length - back,
+  };
 }

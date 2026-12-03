@@ -69,6 +69,7 @@ function nextChampionshipRound() {
 function handleMenuInput() {
   const hit = hitButton(input, ui.buttons);
   if (ui.screen === 'title') {
+    if (wasPressed(input, 'enter')) { ui.selMode = 'grandprix'; startRace(); return; } // quick start
     if (hit && hit.startsWith('mode:')) { ui.selMode = hit.slice(5); ui.screen = 'carSelect'; }
     if (wasPressed(input, '1')) { ui.selMode = 'grandprix'; ui.screen = 'carSelect'; }
     if (wasPressed(input, '2')) { ui.selMode = 'championship'; ui.screen = 'carSelect'; }
@@ -184,6 +185,7 @@ function draw() {
 
 function drawShot() {
   const cam = shot.camOverride || computeCamera(race);
+  ui.finishOverlay = shot.overlay === 'finishPanel';
   drawWorld(ctx, race, cam);
   drawHud(ctx, race, ui);
   if (shot.overlay === 'finishPanel') drawFinishPanel(ctx, race);
@@ -201,6 +203,11 @@ window.__race = {
       lap: p.lap, lapsTotal: race.lapsTotal, position: p.position,
       speedKmh: p.speedKmh, surgeMeter: p.surgeMeter,
       drafting: p.drafting, surging: p.surging, drifting: p.drifting,
+      tireWear: p.tires ? Math.round(p.tires.wear * 100) : 0,
+      inPitLane: p.tires ? p.tires.inPitLane : false,
+      weather: race.weather ? race.weather.kind : 'dry',
+      sectorSplit: p.sectors && p.sectors.lastSplit ? p.sectors.lastSplit.label + ' ' + p.sectors.lastSplit.delta.toFixed(2) : null,
+      posChange: race.posChange ? 'P' + race.posChange.from + '->P' + race.posChange.to : null,
       standings: (race.standings || race.cars).map((c) => c.driverName),
       cars: race.cars.map((c) => ({
         name: c.driverName, car: c.def.id, lap: c.lap, position: c.position,

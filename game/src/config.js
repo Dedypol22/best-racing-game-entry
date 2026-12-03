@@ -36,8 +36,13 @@ export const FIELD_SIZE = 8;              // player + 7 AI
 export const SECTOR_COUNT = 4;            // sector gates a lap must pass in order
 export const CHAMP_POINTS = [10, 6, 4, 3, 2, 1]; // championship points, P1..P6
 export const FALSE_START_HOLD = 1.6;      // seconds held for jumping the lights
-export const LIGHT_INTERVAL = 0.75;       // seconds between start lights
+export const LIGHT_INTERVAL = 0.55;       // seconds between start lights (snappy start)
 export const RUBBER_BAND_MAX = 0.06;      // capped AI catch-up, keeps field close
+
+// Opening hook: coaching toasts in the first seconds of a race.
+export const TOAST_DRAFT_HINT = 'Draft a rival to charge SURGE';
+export const TOAST_BRAKE_HINT = 'Brake early — watch the 150 board';
+export const TOAST_PIT_HINT = 'Tires worn? Pit lane refits beside the start';
 
 // Camera + feel.
 export const CAM_LOOKAHEAD = 0.55;        // seconds of velocity lookahead

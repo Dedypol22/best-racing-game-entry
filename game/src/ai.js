@@ -6,6 +6,7 @@
 import { RUBBER_BAND_MAX } from './config.js';
 import { clamp, wrapAngle } from './random.js';
 import { pointAtS, curvatureAhead } from './tracks.js';
+import { wantsPitStop } from './tires.js';
 
 const AI_LAT_CAP = 295; // lateral accel an AI trusts its tires with
 
@@ -47,7 +48,31 @@ export function aiInput(car, race) {
     offset += side * (26 + car.aggression * 16);
     if (aheadDist < 38 && car.vf > carAhead.vf + 6) input.throttle = false; // don't rear-end
   }
+  // DEF drivers guard the inside when a rival is close behind.
+  if (car.styleTag === 'DEF') {
+    for (const r of race.cars) {
+      if (r === car) continue;
+      const behind = car.totalProgress - r.totalProgress;
+      if (behind > 0 && behind < 90) {
+        offset = clamp(offset + Math.sign(r.near.lat - car.near.lat) * 14, -track.width * 0.34, track.width * 0.34);
+        break;
+      }
+    }
+  }
   offset = clamp(offset, -track.width * 0.38, track.width * 0.38);
+  // Pit stop: worn tires send the AI down the pit lane beside the start
+  // straight, slow through the boxes, then back out on fresh rubber.
+  const pit = track.pitLane;
+  if (pit && wantsPitStop(car) && car.lap < race.lapsTotal) {
+    const sRel = car.near.s > track.length - 500 ? car.near.s - track.length : car.near.s;
+    if (sRel > -520 && sRel < pit.toS) {
+      offset = pit.side * pit.lat;
+      if (sRel > pit.boxFromS - 90 && car.vf > 62) { input.throttle = false; input.brake = true; }
+      if (car.tires.inPitLane && car.tires.wear > 0.05 && sRel > pit.boxFromS && sRel < pit.boxToS) {
+        input.throttle = false; input.brake = car.vf > 8;
+      }
+    }
+  }
   const tx = aheadP.x + aheadP.nx * offset;
   const ty = aheadP.y + aheadP.ny * offset;
   const targetAngle = Math.atan2(ty - car.y, tx - car.x);
